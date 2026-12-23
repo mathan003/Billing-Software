@@ -43,7 +43,12 @@ CSRF_TRUSTED_ORIGINS = [
     "https://*.render.com",
     "https://*.railway.app",
     "https://*.up.railway.app",
+    "https://*.aiccloud.online",
+    "http://*.aiccloud.online",
 ]
+cloud_server_url = (os.getenv("CLOUD_SERVER_URL") or "").strip().rstrip("/")
+if cloud_server_url and cloud_server_url.startswith(("http://", "https://")) and cloud_server_url not in CSRF_TRUSTED_ORIGINS:
+    CSRF_TRUSTED_ORIGINS.append(cloud_server_url)
 railway_domain = os.getenv("RAILWAY_PUBLIC_DOMAIN")
 if railway_domain:
     CSRF_TRUSTED_ORIGINS.extend([
@@ -179,6 +184,7 @@ if (USE_SQLITE or os.getenv("IS_DESKTOP_APP") == "True") and not IS_CLOUD:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": sqlite_db_file,
+            "OPTIONS": {"timeout": 20},
         }
     }
 
@@ -243,6 +249,7 @@ else:
             "default": {
                 "ENGINE": "django.db.backends.sqlite3",
                 "NAME": sqlite_db_file,
+                "OPTIONS": {"timeout": 20},
             }
         }
 

@@ -88,16 +88,15 @@ class AICEnhancementsTestCase(TestCase):
 
         # Create bill 1 for today
         r1 = self.web.post(
-            "/billing/quick/",
+            "/quick-bill/",
             data={
                 "customer_name": "Walk-in One",
                 "bill_date": "2026-10-15",
                 "is_gst_bill": "1",
                 "payment_method": "Cash",
-                "product_id[]": [str(self.product.id)],
-                "quantity[]": ["2"],
-                "unit_price[]": ["100.00"],
-                "tax_percent[]": ["18.00"],
+                "product_id": str(self.product.id),
+                "unit_type": "KG",
+                "quantity": "2",
             },
         )
         self.assertEqual(r1.status_code, 302)
@@ -106,16 +105,15 @@ class AICEnhancementsTestCase(TestCase):
 
         # Backdate bill 2 to an earlier date -> sequence MUST continue (+1)
         r2 = self.web.post(
-            "/billing/quick/",
+            "/quick-bill/",
             data={
                 "customer_name": "Backdated Customer",
                 "bill_date": "2026-08-01",
                 "is_gst_bill": "1",
                 "payment_method": "Cash",
-                "product_id[]": [str(self.product.id)],
-                "quantity[]": ["1"],
-                "unit_price[]": ["100.00"],
-                "tax_percent[]": ["18.00"],
+                "product_id": str(self.product.id),
+                "unit_type": "KG",
+                "quantity": "1",
             },
         )
         self.assertEqual(r2.status_code, 302)
@@ -193,18 +191,18 @@ class AICEnhancementsTestCase(TestCase):
             "/purchases/add/",
             data={
                 "supplier_id": str(self.supplier.id),
-                "supplier_invoice_number": "SUP-INV-99",
+                "invoice_ref": "SUP-INV-99",
                 "purchase_date": "2026-10-15",
                 "payment_method": "Cash",
                 "paid_amount": "500.00",
                 "discount_amount": "0.00",
                 "update_stock": "on",
-                "item_product_id[]": [str(self.product.id)],
+                "product_id[]": [str(self.product.id)],
                 "item_name[]": ["Ponni Rice"],
-                "item_unit[]": ["KG"],
-                "item_unit_price[]": ["80.00"],
-                "item_quantity[]": ["10.00"],
-                "item_tax_percent[]": ["5.00"],
+                "unit[]": ["KG"],
+                "unit_price[]": ["80.00"],
+                "quantity[]": ["10.00"],
+                "tax_percent[]": ["5.00"],
             },
         )
         self.assertEqual(add_resp.status_code, 302)

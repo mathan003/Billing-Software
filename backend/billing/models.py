@@ -6,6 +6,64 @@ from django.utils import timezone
 from django.contrib.auth.models import User
 
 
+CATEGORY_HSN_MAP = {
+    'groceries': '1006',
+    'grocery': '1006',
+    'rice': '1006',
+    'grain': '1006',
+    'wheat': '1001',
+    'pulse': '0713',
+    'dal': '0713',
+    'dhal': '0713',
+    'oil': '1515',
+    'sugar': '1701',
+    'spice': '0910',
+    'masala': '0910',
+    'tea': '0902',
+    'coffee': '0901',
+    'beverage': '2202',
+    'drink': '2202',
+    'dairy': '0405',
+    'milk': '0401',
+    'ghee': '0405',
+    'snack': '1905',
+    'biscuit': '1905',
+    'bakery': '1905',
+    'stationery': '4820',
+    'paper': '4820',
+    'book': '4901',
+    'electronic': '8471',
+    'mouse': '8471',
+    'keyboard': '8471',
+    'computer': '8471',
+    'accessories': '8473',
+    'household': '3402',
+    'cleaning': '3402',
+    'detergent': '3402',
+    'soap': '3401',
+    'personal care': '3305',
+    'textile': '6203',
+    'clothing': '6203',
+    'garment': '6203',
+    'hardware': '8205',
+    'medicine': '3004',
+    'pharmacy': '3004',
+    'provisions': '2106',
+    'general': '2106',
+}
+
+def get_default_hsn_code(category_name="", product_name=""):
+    c = (category_name or "").lower().strip()
+    for key, hsn in CATEGORY_HSN_MAP.items():
+        if key in c:
+            return hsn
+    p = (product_name or "").lower().strip()
+    for key, hsn in CATEGORY_HSN_MAP.items():
+        if key in p:
+            return hsn
+    return "2106"
+
+
 class Product(models.Model):
     UNIT_CHOICES = (
         ("KG", "Kilogram (KG)"),
@@ -28,6 +86,9 @@ class Product(models.Model):
     cost_price = models.DecimalField(max_digits=12, decimal_places=2, default=0.00, help_text="Purchase / Buy price")
     tax_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0.00, help_text="GST / Tax percentage")
     hsn_code = models.CharField(max_length=50, blank=True, default="", help_text="HSN / SAC Code")
+    supplier = models.ForeignKey("Supplier", on_delete=models.SET_NULL, null=True, blank=True, related_name="products")
+    supplier_name = models.CharField(max_length=200, blank=True, default="")
+    supplier_gst = models.CharField(max_length=50, blank=True, default="")
     stock_quantity = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     unit = models.CharField(max_length=20, choices=UNIT_CHOICES, default="KG")
     is_active = models.BooleanField(default=True)
@@ -45,6 +106,11 @@ class Product(models.Model):
         if self.name_tamil and self.name:
             return f"{self.name_tamil} / {self.name}"
         return self.name_tamil or self.name
+
+    def save(self, *args, **kwargs):
+        if not self.hsn_code:
+            self.hsn_code = get_default_hsn_code(self.category, self.name or self.name_tamil)
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.display_name} ({self.unit}) - ₹{self.price}"
@@ -123,8 +189,16 @@ class Branch(models.Model):
         return f"{self.name} ({self.branch_code})"
 
     @classmethod
-    def get_default_branch(cls):
-        b = cls.objects.filter(is_default=True).first()
+    def get_default_branch(cls, user=None):
+        b = None
+        if user is not None:
+            b = cls.objects.filter(is_default=True, client=user, is_active=True).first()
+            if not b:
+                b = cls.objects.filter(is_default=True, client=user).first()
+        if not b:
+            b = cls.objects.filter(is_default=True, client__isnull=True, is_active=True).first()
+        if not b:
+            b = cls.objects.filter(is_default=True).first()
         if not b:
             b = cls.objects.filter(is_active=True).first()
         if not b:
@@ -141,23 +215,147 @@ class Branch(models.Model):
         return b
 
 
+class Supplier(models.Model):
+    """Buyer / Supplier details for Stock Purchases and Inward entries"""
+    client = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True, related_name="suppliers")
+    company_name = models.CharField(max_length=200, db_index=True, help_text="Company Name")
+    contact_person = models.CharField(max_length=150, blank=True, default="", help_text="Contact Person Name")
+    gstin = models.CharField(max_length=50, blank=True, default="", db_index=True, help_text="GSTIN Number")
+    mobile = models.CharField(max_length=20, blank=True, default="", db_index=True, help_text="Mobile Number")
+    email = models.CharField(max_length=150, blank=True, default="", help_text="Email Address")
+    billing_address = models.TextField(blank=True, default="", help_text="Billing Address")
+    state = models.CharField(max_length=100, default="Tamil Nadu", blank=True, help_text="State")
+    state_code = models.CharField(max_length=10, default="33", blank=True, help_text="State Code")
+    is_deleted = models.BooleanField(default=False, db_index=True)
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["company_name"]
+
+    def __str__(self):
+        return f"{self.company_name} ({self.mobile or self.gstin or 'No Contact'})"
+
+
 class Purchase(models.Model):
-    """Tracks store purchases / Total Buy from suppliers"""
-    purchase_number = models.CharField(max_length=50, unique=True)
+    """Tracks store purchases / supplier bills & payables"""
+    PAYMENT_METHODS = (
+        ("Cash", "Cash"),
+        ("Online", "Online Payment (UPI/Card)"),
+        ("Bank Transfer", "Bank Transfer"),
+        ("Credit", "Credit / Due"),
+    )
+
+    PAYMENT_STATUS = (
+        ("Paid", "Paid"),
+        ("Partial", "Partial"),
+        ("Pending", "Pending / Due"),
+    )
+
+    purchase_uuid = models.UUIDField(default=uuid.uuid4, unique=True, db_index=True)
+    purchase_number = models.CharField(max_length=50, unique=True, db_index=True)
     client = models.ForeignKey(User, on_delete=models.CASCADE, null=True, blank=True, related_name="purchases")
+    supplier = models.ForeignKey(Supplier, on_delete=models.SET_NULL, null=True, blank=True, related_name="purchases")
     supplier_name = models.CharField(max_length=200, default="Vendor")
-    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
-    payment_status = models.CharField(max_length=20, default="Paid")
+    supplier_company_name = models.CharField(max_length=200, blank=True, default="")
+    contact_person = models.CharField(max_length=150, blank=True, default="")
+    gstin = models.CharField(max_length=50, blank=True, default="")
+    mobile = models.CharField(max_length=20, blank=True, default="")
+    email = models.CharField(max_length=150, blank=True, default="")
+    billing_address = models.TextField(blank=True, default="")
+    state = models.CharField(max_length=100, default="Tamil Nadu", blank=True)
+    state_code = models.CharField(max_length=10, default="33", blank=True)
+    invoice_number = models.CharField(max_length=100, blank=True, default="", help_text="Supplier Invoice Number")
+    purchase_date = models.DateField(default=timezone.now, help_text="Purchase Date")
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    balance_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    payment_method = models.CharField(max_length=30, choices=PAYMENT_METHODS, default="Cash")
+    payment_status = models.CharField(max_length=20, choices=PAYMENT_STATUS, default="Paid")
     notes = models.TextField(blank=True, default="")
     is_deleted = models.BooleanField(default=False, db_index=True)
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
 
+    @classmethod
+    def generate_purchase_number(cls, user=None):
+        import re
+        fy = Invoice.get_indian_financial_year()
+        pattern_prefix = f"PO/{fy}/"
+        existing = cls.objects.filter(purchase_number__startswith=pattern_prefix).values_list("purchase_number", flat=True)
+        max_seq = 0
+        seq_regex = re.compile(rf"^{re.escape(pattern_prefix)}(\d+)")
+        for num in existing:
+            m = seq_regex.match(str(num).strip())
+            if m:
+                try:
+                    val = int(m.group(1))
+                    if val > max_seq:
+                        max_seq = val
+                except (ValueError, TypeError):
+                    pass
+        next_seq = max_seq + 1
+        cand = f"{pattern_prefix}{next_seq:03d}"
+        while cls.objects.filter(purchase_number=cand).exists():
+            next_seq += 1
+            cand = f"{pattern_prefix}{next_seq:03d}"
+        return cand
+
+    def save(self, *args, **kwargs):
+        if not self.purchase_number:
+            self.purchase_number = self.__class__.generate_purchase_number(user=self.client)
+        self.subtotal = Decimal(str(self.subtotal or "0.00"))
+        self.tax_amount = Decimal(str(self.tax_amount or "0.00"))
+        self.discount_amount = Decimal(str(self.discount_amount or "0.00"))
+        self.total_amount = Decimal(str(self.total_amount or "0.00"))
+        self.paid_amount = Decimal(str(self.paid_amount or "0.00"))
+
+        if self.total_amount == Decimal("0.00") and (self.subtotal > Decimal("0.00") or self.tax_amount > Decimal("0.00")):
+            self.total_amount = max(Decimal("0.00"), self.subtotal + self.tax_amount - self.discount_amount)
+        elif self.subtotal == Decimal("0.00") and self.total_amount > Decimal("0.00"):
+            self.subtotal = self.total_amount
+
+        if self._state.adding and self.paid_amount == Decimal("0.00") and self.payment_status == "Paid" and self.total_amount > Decimal("0.00"):
+            self.paid_amount = self.total_amount
+
+        self.balance_amount = max(Decimal("0.00"), self.total_amount - self.paid_amount)
+        if self.total_amount > Decimal("0.00") and self.balance_amount == Decimal("0.00") and self.paid_amount >= self.total_amount:
+            self.payment_status = "Paid"
+        elif self.paid_amount > Decimal("0.00") and self.balance_amount > Decimal("0.00"):
+            self.payment_status = "Partial"
+        elif self.total_amount == Decimal("0.00") and self.payment_status == "Paid":
+            self.payment_status = "Paid"
+        else:
+            self.payment_status = "Pending"
+        super().save(*args, **kwargs)
+
     def __str__(self):
-        return f"Purchase #{self.purchase_number} - ₹{self.total_amount}"
+        return f"Purchase #{self.purchase_number} - {self.supplier_company_name or self.supplier_name} - ₹{self.total_amount}"
+
+
+class PurchaseItem(models.Model):
+    """Line items inside a supplier Purchase Bill"""
+    purchase = models.ForeignKey(Purchase, on_delete=models.CASCADE, related_name="items")
+    product = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True, related_name="purchase_items")
+    item_name = models.CharField(max_length=200)
+    item_sku = models.CharField(max_length=50, blank=True, default="")
+    unit = models.CharField(max_length=20, default="KG")
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    quantity = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("1.00"))
+    tax_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
+    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_price = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+
+    def __str__(self):
+        return f"{self.item_name} ({self.quantity} {self.unit}) = ₹{self.total_price}"
 
 
 def amount_to_words_inr(amount, currency_name="INR"):
@@ -284,11 +482,13 @@ class Invoice(models.Model):
     customer_state_name = models.CharField(max_length=100, default="Tamil Nadu", blank=True, help_text="Customer State Name")
     customer_state_code = models.CharField(max_length=10, default="33", blank=True, help_text="Customer State Code")
     customer_gstin = models.CharField(max_length=50, blank=True, default="", help_text="Customer GSTIN/UIN")
+    is_gst_bill = models.BooleanField(default=True, help_text="True if GST Bill (18% CGST+SGST), False if Non-GST Bill")
     taxable_subtotal = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"), help_text="Total Taxable Value")
     cgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"), help_text="CGST Total")
     sgst_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"), help_text="SGST Total")
     igst_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"), help_text="IGST Total")
     round_off = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("0.00"), help_text="Round Off (+ or -)")
+    is_empty = models.BooleanField(default=False, db_index=True, help_text="True when bill was emptied/voided while retaining invoice number for future reuse")
     is_deleted = models.BooleanField(default=False, db_index=True)
     deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     created_at = models.DateTimeField(default=timezone.now)
@@ -317,58 +517,48 @@ class Invoice(models.Model):
         return f"{start_yy:02d}/{end_yy:02d}"
 
     @classmethod
-    def generate_invoice_number(cls, prefix=None, user=None, date_str=None):
+    def get_financial_year_prefix(cls, target_date=None):
         """
-        Generates continuous sequential GST invoice number in format:
-          {PREFIX}/{FY}/{SEQ:03d} (e.g. GC/26/27/001)
-        Guarantees:
-          - Dynamic prefix editable from Profile page (e.g. 'GC' for Goutham Computers)
-          - Automatic financial year calculation based on Indian FY (April to March)
-          - One continuous sequential bill numbering across PC billing software & web billing application
-          - Zero duplicate invoice numbers
+        Calculates 8-digit Indian Financial Year Prefix (YYYYYYYY):
+        FY starts 1 April and ends 31 March.
+        Examples:
+          31 March 2026 -> '20252026'
+          1 April 2026  -> '20262027'
+          31 March 2027 -> '20262027'
+          1 April 2027  -> '20272028'
+          1 April 2028  -> '20282029'
         """
-        import re
-
-        # 1. Resolve Prefix
-        clean_prefix = ""
-        # If caller passed a custom prefix (not default internal tags)
-        if prefix and str(prefix).strip().upper() not in ("WEB", "POS", "DEFAULT", "NONE", ""):
-            clean_prefix = str(prefix).strip().upper()
-
-        # Check user profile prefix
-        if not clean_prefix and user:
-            prof = getattr(user, "profile", None)
-            if prof and getattr(prof, "invoice_prefix", ""):
-                clean_prefix = prof.invoice_prefix.strip().upper()
-
-        # Check CompanySettings
-        if not clean_prefix:
+        from datetime import datetime, date
+        if target_date is None:
+            target_date = timezone.now().date()
+        elif isinstance(target_date, datetime):
+            target_date = target_date.date()
+        elif isinstance(target_date, str):
             try:
-                comp = CompanySettings.get_settings()
-                if getattr(comp, "invoice_prefix", ""):
-                    clean_prefix = comp.invoice_prefix.strip().upper()
-                elif getattr(comp, "company_name", ""):
-                    parts = [w[0] for w in comp.company_name.split() if w]
-                    clean_prefix = "".join(parts)[:4].upper()
+                target_date = datetime.strptime(str(target_date)[:10], "%Y-%m-%d").date()
             except Exception:
-                pass
+                target_date = timezone.now().date()
 
-        if not clean_prefix:
-            clean_prefix = "GC"
+        if target_date.month >= 4:
+            start_year = target_date.year
+            end_year = target_date.year + 1
+        else:
+            start_year = target_date.year - 1
+            end_year = target_date.year
 
-        # 2. Automatic Indian Financial Year (e.g. '26/27')
-        fy = cls.get_indian_financial_year()
+        return f"{start_year}{end_year}"
 
-        # 3. Continuous sequence across PC & Web: search invoices for this prefix & FY
-        pattern_prefix = f"{clean_prefix}/{fy}/"
-        existing_numbers = cls.objects.filter(
-            invoice_number__startswith=pattern_prefix
-        ).values_list("invoice_number", flat=True)
-
+    @classmethod
+    def get_max_sequence(cls, series_prefix):
+        import re
+        seq_regex = re.compile(rf"^{re.escape(series_prefix)}(\d+)$")
         max_seq = 0
-        seq_regex = re.compile(rf"^{re.escape(pattern_prefix)}(\d+)")
-        for num in existing_numbers:
-            m = seq_regex.match(num.strip())
+
+        active_numbers = cls.objects.filter(
+            invoice_number__startswith=series_prefix
+        ).values_list("invoice_number", flat=True)
+        for num in active_numbers:
+            m = seq_regex.match(str(num).strip())
             if m:
                 try:
                     val = int(m.group(1))
@@ -377,18 +567,56 @@ class Invoice(models.Model):
                 except (ValueError, TypeError):
                     pass
 
+        try:
+            deleted_numbers = DeletedInvoice.objects.filter(
+                invoice_number__startswith=series_prefix
+            ).values_list("invoice_number", flat=True)
+            for num in deleted_numbers:
+                m = seq_regex.match(str(num).strip())
+                if m:
+                    try:
+                        val = int(m.group(1))
+                        if val > max_seq:
+                            max_seq = val
+                    except (ValueError, TypeError):
+                        pass
+        except Exception:
+            pass
+        return max_seq
+
+    @classmethod
+    def generate_invoice_number(cls, prefix=None, user=None, date_str=None, is_gst_bill=True, min_seq=0):
+        """
+        Generates automatic continuous sequential invoice number:
+          - With GST (is_gst_bill=True): YYYYYYYYNNN (e.g., 20262027001)
+          - Without GST (is_gst_bill=False): NG-YYYYYYYYNNN (e.g., NG-20262027001)
+        Rules:
+          - Always continues the active sequence seamlessly even if a particular/past bill date is chosen
+          - Separate sequential counters for GST vs Without-GST bills
+          - Coordinates with Cloud min_seq so Web and Windows EXE share one continuous sequence
+          - Never duplicates invoice numbers or reuses deleted numbers
+        """
+        fy_prefix = cls.get_financial_year_prefix(None)
+        series_prefix = fy_prefix if is_gst_bill else f"NG-{fy_prefix}"
+        max_seq = max(cls.get_max_sequence(series_prefix), int(min_seq or 0))
         next_seq = max_seq + 1
-        new_inv_num = f"{clean_prefix}/{fy}/{next_seq:03d}"
-        while cls.objects.filter(invoice_number=new_inv_num).exists():
+        new_inv_num = f"{series_prefix}{next_seq:03d}"
+
+        while (
+            cls.objects.filter(invoice_number=new_inv_num).exists()
+            or DeletedInvoice.objects.filter(invoice_number=new_inv_num).exists()
+        ):
             next_seq += 1
-            new_inv_num = f"{clean_prefix}/{fy}/{next_seq:03d}"
+            new_inv_num = f"{series_prefix}{next_seq:03d}"
 
         return new_inv_num
 
     def save(self, *args, **kwargs):
         if not self.invoice_number:
             prefix = "POS" if self.source == "windows_app" else "WEB"
-            self.invoice_number = self.__class__.generate_invoice_number(prefix=prefix)
+            self.invoice_number = self.__class__.generate_invoice_number(
+                prefix=prefix, is_gst_bill=getattr(self, "is_gst_bill", True)
+            )
         if self.customer_address is None:
             self.customer_address = ""
         if self.customer_phone is None:
@@ -519,6 +747,9 @@ class StockLog(models.Model):
     previous_quantity = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     new_quantity = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
     invoice = models.ForeignKey(Invoice, on_delete=models.SET_NULL, null=True, blank=True, related_name="stock_logs")
+    supplier = models.ForeignKey(Supplier, on_delete=models.SET_NULL, null=True, blank=True, related_name="stock_logs")
+    supplier_name = models.CharField(max_length=200, blank=True, default="")
+    supplier_invoice_no = models.CharField(max_length=100, blank=True, default="")
     notes = models.TextField(blank=True, default="")
     created_by = models.CharField(max_length=150, default="Admin")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -625,6 +856,7 @@ class RegisteredDevice(models.Model):
     is_verified = models.BooleanField(default=True, help_text="True if admin verified or approved via OTP")
     otp_code = models.CharField(max_length=10, blank=True, default="", help_text="6-digit activation code sent to admin panel")
     otp_created_at = models.DateTimeField(null=True, blank=True)
+    otp_failed_attempts = models.IntegerField(default=0, help_text="Count of incorrect OTP attempts")
     last_login = models.DateTimeField(auto_now=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -635,25 +867,108 @@ class RegisteredDevice(models.Model):
     def __str__(self):
         return f"{self.user.username} - {self.device_name} ({self.device_id[:12]})"
 
-    def generate_otp(self):
+    DAILY_OTP_LIMIT = 5
+
+    @classmethod
+    def get_daily_otp_count(cls, user):
+        if not user:
+            return 0
+        today = timezone.localdate()
+        return ActivityLog.objects.filter(
+            user=user,
+            action_type="OTP_QUOTA",
+            created_at__date=today,
+        ).count()
+
+    @classmethod
+    def can_request_otp(cls, user, daily_limit=None):
+        limit = daily_limit if daily_limit is not None else cls.DAILY_OTP_LIMIT
+        used = cls.get_daily_otp_count(user)
+        remaining = max(0, limit - used)
+        return (used < limit, used, remaining)
+
+    def generate_otp(self, send_email=True, enforce_limit=True):
         import random
-        self.otp_code = f"{random.randint(100000, 999999)}"
+        import hashlib
+
+        allowed, used, _ = self.can_request_otp(self.user)
+        if enforce_limit and not allowed:
+            raise ValueError(
+                f"Daily OTP limit reached (maximum {self.DAILY_OTP_LIMIT} OTP requests per client per day). Please try again tomorrow."
+            )
+
+        raw_otp = f"{random.randint(100000, 999999):06d}"
+        self.otp_code = hashlib.sha256(raw_otp.encode("utf-8")).hexdigest()
         self.otp_created_at = timezone.now()
+        self.otp_failed_attempts = 0
         self.is_verified = False
         self.save()
-        return self.otp_code
+
+        # Record quota usage for per-client daily limit (5/day)
+        if self.user:
+            try:
+                ActivityLog.objects.create(
+                    user=self.user,
+                    username=self.user.username,
+                    action_type="OTP_QUOTA",
+                    description=f"OTP request #{used + 1}/{self.DAILY_OTP_LIMIT} for device '{self.device_name}' ({self.device_id[:12]}).",
+                    ip_address=self.ip_address or "127.0.0.1",
+                )
+            except Exception:
+                pass
+
+        if send_email:
+            try:
+                from .email_utils import send_otp_email
+                send_otp_email(
+                    recipient_email=None,
+                    otp_code=raw_otp,
+                    client_username=self.user.username if self.user else "",
+                    device_name=self.device_name,
+                    device_id=self.device_id,
+                    ip_address=self.ip_address,
+                    is_async=True
+                )
+            except Exception as e:
+                import logging
+                logging.getLogger("billing.models").warning(f"Auto OTP email trigger notice: {e}")
+
+        return raw_otp
 
     def verify_otp(self, code):
+        """
+        Validates the 6-digit OTP code against security rules:
+        - 5-Minute strict expiry window
+        - Max 5 incorrect attempts before invalidation / lockout
+        - Invalidate previous OTP immediately once verified (single-use only)
+        - Secure SHA256 hash comparison
+        Returns True if authorized, False otherwise.
+        """
         if not self.otp_code or not code:
             return False
-        if self.otp_created_at and timezone.now() - self.otp_created_at > timedelta(minutes=30):
+
+        # Expiry: Strict 5-minute validity window
+        if self.otp_created_at and timezone.now() - self.otp_created_at > timedelta(minutes=5):
             return False
-        if str(code).strip() == str(self.otp_code).strip():
+
+        # Attempt lockout: Max 5 incorrect attempts
+        if self.otp_failed_attempts >= 5:
+            return False
+
+        import hashlib
+        entered_code = str(code).strip()
+        code_hash = hashlib.sha256(entered_code.encode("utf-8")).hexdigest()
+
+        if code_hash == self.otp_code or entered_code == self.otp_code:
             self.is_verified = True
             self.is_active = True
-            self.otp_code = ""
+            self.otp_code = ""  # Invalidate immediately upon successful verification
+            self.otp_failed_attempts = 0
             self.save()
             return True
+
+        self.otp_failed_attempts += 1
+        self.save(update_fields=["otp_failed_attempts"])
         return False
 
 
@@ -861,6 +1176,12 @@ class ActivityLog(models.Model):
         ("RECYCLE_BIN_RESTORE", "Item Restored from Recycle Bin"),
         ("RECYCLE_BIN_PURGE", "Item Permanently Deleted"),
         ("PRINT_CONFIG_UPDATE", "Bill Paper Size & Print Configuration Updated"),
+        ("EMPTY_BILL_CONVERT", "Bill Emptied (Invoice Number Retained)"),
+        ("EMPTY_BILL_FILL", "Empty Bill Filled & Saved"),
+        ("PURCHASE_ADD", "Purchase Bill Recorded"),
+        ("PURCHASE_EDIT", "Purchase Bill Updated"),
+        ("PURCHASE_DELETE", "Purchase Bill Moved to Recycle Bin"),
+        ("CLOUD_CONFIG_UPDATE", "AIC Cloud Server URL Configured"),
     )
 
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name="activity_logs")
@@ -951,6 +1272,12 @@ class CompanySettings(models.Model):
     logo_base64 = models.TextField(blank=True, default="")
     watermark_base64 = models.TextField(blank=True, default="")
     auto_delete_days = models.IntegerField(default=45, help_text="Auto-delete customer data older than X days")
+    locked_client_username = models.CharField(
+        max_length=150,
+        blank=True,
+        default="",
+        help_text="If set, only this client username (and Admin) can log in"
+    )
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

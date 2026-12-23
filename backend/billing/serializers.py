@@ -78,6 +78,8 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "grand_total",
             "payment_method",
             "payment_status",
+            "is_gst_bill",
+            "is_empty",
             "source",
             "notes",
             "created_at",
@@ -89,6 +91,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
 class SyncItemPayloadSerializer(serializers.Serializer):
     product_sku = serializers.CharField(max_length=50, required=False, allow_blank=True)
     product_name = serializers.CharField(max_length=200)
+    unit = serializers.CharField(max_length=20, required=False, default="KG")
     unit_price = serializers.DecimalField(max_digits=12, decimal_places=2)
     quantity = serializers.DecimalField(max_digits=10, decimal_places=2)
     tax_percent = serializers.DecimalField(max_digits=5, decimal_places=2, default=0.00)
@@ -112,10 +115,12 @@ class SyncInvoicePayloadSerializer(serializers.Serializer):
     balance_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=0.00)
     payment_method = serializers.CharField(max_length=30, default="Cash")
     payment_status = serializers.CharField(max_length=20, default="Paid")
+    is_gst_bill = serializers.BooleanField(required=False, default=True)
+    is_empty = serializers.BooleanField(required=False, default=False)
     client_username = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
     notes = serializers.CharField(required=False, allow_blank=True, default="")
     created_at = serializers.DateTimeField()
-    items = SyncItemPayloadSerializer(many=True)
+    items = SyncItemPayloadSerializer(many=True, required=False, default=list)
 
 
 class SyncProductPayloadSerializer(serializers.Serializer):
@@ -170,6 +175,44 @@ class SyncClientPayloadSerializer(serializers.Serializer):
     updated_at = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
 
 
+class SyncPurchaseItemPayloadSerializer(serializers.Serializer):
+    product_sku = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
+    item_name = serializers.CharField(max_length=200)
+    unit = serializers.CharField(max_length=20, required=False, default="KG")
+    unit_price = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    quantity = serializers.DecimalField(max_digits=10, decimal_places=2, default=1.00)
+    tax_percent = serializers.DecimalField(max_digits=5, decimal_places=2, default=0.00)
+    tax_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    total_price = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+
+
+class SyncPurchasePayloadSerializer(serializers.Serializer):
+    purchase_uuid = serializers.UUIDField()
+    purchase_number = serializers.CharField(max_length=50)
+    client_username = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    supplier_name = serializers.CharField(max_length=200, required=False, allow_blank=True, default="Vendor")
+    supplier_company_name = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+    contact_person = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    gstin = serializers.CharField(max_length=50, required=False, allow_blank=True, default="")
+    mobile = serializers.CharField(max_length=20, required=False, allow_blank=True, default="")
+    email = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
+    billing_address = serializers.CharField(required=False, allow_blank=True, default="")
+    state = serializers.CharField(max_length=100, required=False, allow_blank=True, default="Tamil Nadu")
+    state_code = serializers.CharField(max_length=10, required=False, allow_blank=True, default="33")
+    invoice_number = serializers.CharField(max_length=100, required=False, allow_blank=True, default="")
+    purchase_date = serializers.DateField(required=False)
+    subtotal = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    tax_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    discount_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    total_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    paid_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    balance_amount = serializers.DecimalField(max_digits=12, decimal_places=2, default=0.00)
+    payment_method = serializers.CharField(max_length=30, default="Cash")
+    payment_status = serializers.CharField(max_length=20, default="Paid")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    items = SyncPurchaseItemPayloadSerializer(many=True, required=False, default=list)
+
+
 class SyncPushRequestSerializer(serializers.Serializer):
     device_id = serializers.CharField(max_length=100)
     client_username = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
@@ -179,6 +222,8 @@ class SyncPushRequestSerializer(serializers.Serializer):
     deleted_products = serializers.ListField(child=serializers.CharField(), required=False, default=list)
     customers = SyncCustomerPayloadSerializer(many=True, required=False, default=list)
     payments = SyncPaymentPayloadSerializer(many=True, required=False, default=list)
+    purchases = SyncPurchasePayloadSerializer(many=True, required=False, default=list)
+    deleted_purchases = serializers.ListField(child=serializers.CharField(), required=False, default=list)
     categories = serializers.ListField(child=serializers.CharField(), required=False, default=list)
     deleted_categories = serializers.ListField(child=serializers.CharField(), required=False, default=list)
     clients = SyncClientPayloadSerializer(many=True, required=False, default=list)

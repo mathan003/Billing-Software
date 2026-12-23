@@ -5,6 +5,7 @@ import socket
 import logging
 import threading
 import webbrowser
+import subprocess
 from pathlib import Path
 
 # Safe stdout/stderr redirection for PyInstaller --noconsole windowless execution
@@ -35,8 +36,12 @@ if str(CURRENT_DIR) not in sys.path:
 
 # Determine persistent data folder for SQLite & WebView2
 if getattr(sys, "frozen", False):
-    # PyInstaller standalone EXE environment
-    app_data_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SmartBillingPOS"
+    # PyInstaller standalone EXE environment: prefer executable directory if live database exists there
+    exe_dir = Path(sys.executable).resolve().parent
+    if (exe_dir / "billing_local.sqlite3").exists():
+        app_data_dir = exe_dir
+    else:
+        app_data_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SmartBillingPOS"
 else:
     app_data_dir = PROJECT_ROOT
 
@@ -62,8 +67,6 @@ os.environ["DEVICE_ID"] = get_hardware_device_id()
 
 from django.core.management import call_command
 from django.contrib.auth.models import User
-from sync_manager import SyncManager, get_sync_manager
-from auto_updater import get_auto_updater
 
 
 def init_database():
@@ -89,10 +92,28 @@ def init_database():
         except Exception as pragma_err:
             logger.debug(f"SQLite PRAGMA notice: {pragma_err}")
 
-        # 1. Fast Migration Check using version marker
+        # 1. Fast Migration Check using version marker + critical column verification
         from billing.version import APP_VERSION
         migration_marker = app_data_dir / f".migrated_{APP_VERSION}"
         needs_migration = not migration_marker.exists() or is_fresh_db
+
+        if not needs_migration and not is_fresh_db:
+            try:
+                with connection.cursor() as cursor:
+                    cols = [r[1] for r in cursor.execute("PRAGMA table_info(billing_registereddevice);").fetchall()]
+                    if "otp_failed_attempts" not in cols:
+                        needs_migration = True
+                    pcols = [r[1] for r in cursor.execute("PRAGMA table_info(billing_product);").fetchall()]
+                    if "supplier_name" not in pcols or "supplier_gst" not in pcols:
+                        needs_migration = True
+                    icols = [r[1] for r in cursor.execute("PRAGMA table_info(billing_invoice);").fetchall()]
+                    if "is_empty" not in icols or "is_gst_bill" not in icols:
+                        needs_migration = True
+                    pi_tbl = cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='billing_purchaseitem';").fetchone()
+                    if not pi_tbl:
+                        needs_migration = True
+            except Exception:
+                needs_migration = True
 
         if not needs_migration and not is_fresh_db:
             logger.info("Database schema is already up to date. Fast-path startup.")
@@ -112,42 +133,74 @@ def init_database():
 
             logger.info("Applying pending database migrations...")
             call_command("migrate", interactive=False, verbosity=0)
+            # Safety net: guarantee otp_failed_attempts exists even on legacy DBs
+            try:
+                with connection.cursor() as cursor:
+                    cols = [r[1] for r in cursor.execute("PRAGMA table_info(billing_registereddevice);").fetchall()]
+                    if cols and "otp_failed_attempts" not in cols:
+                        cursor.execute("ALTER TABLE billing_registereddevice ADD COLUMN otp_failed_attempts INTEGER NOT NULL DEFAULT 0;")
+            except Exception:
+                pass
             try:
                 migration_marker.touch()
             except Exception:
                 pass
             logger.info("Database migrations complete.")
 
-        # 2. Ensure default administrator account exists (one-time setup without redundant hashing)
-        if not User.objects.filter(username="Mathan003").exists():
-            admin_u = User.objects.create_superuser("Mathan003", "mathan@smartbilling.local", "M@th@n93612003")
-            from billing.models import UserProfile
-            prof, _ = UserProfile.objects.get_or_create(user=admin_u)
-            prof.role = "admin"
-            prof.device_limit = 2
-            prof.save()
-            logger.info("Default administrator account created: Mathan003")
+        # 2. Ensure default administrator & client accounts exist on any standalone PC
+        from billing.models import UserProfile
+        pw_marker = app_data_dir / ".admin_pw_v3"
+        if not pw_marker.exists():
+            for uname in ("admin", "Mathan003"):
+                u = User.objects.filter(username=uname).first()
+                if u:
+                    u.set_password("M@th@n20039361")
+                    u.save()
+                    prof, _ = UserProfile.objects.get_or_create(user=u)
+                    if prof.initial_password:
+                        prof.initial_password = ""
+                        prof.save()
+                else:
+                    admin_u = User.objects.create_superuser(uname, "mathan9361m@gmail.com", "M@th@n20039361")
+                    prof, _ = UserProfile.objects.get_or_create(user=admin_u)
+                    prof.role = "admin"
+                    prof.device_limit = 100
+                    prof.save()
+                    logger.info(f"Administrator account created: {uname}")
+            try:
+                pw_marker.touch()
+            except Exception:
+                pass
+        else:
+            for uname in ("admin", "Mathan003"):
+                if not User.objects.filter(username=uname).exists():
+                    admin_u = User.objects.create_superuser(uname, "mathan9361m@gmail.com", "M@th@n20039361")
+                    prof, _ = UserProfile.objects.get_or_create(user=admin_u)
+                    prof.role = "admin"
+                    prof.device_limit = 100
+                    prof.save()
+                    logger.info(f"Default administrator account created: {uname}")
 
-        # 3. Seed initial bilingual catalog only on fresh databases
-        from billing.models import Product, Customer, Branch, DeletedProduct
+        if not User.objects.filter(username="Goutham").exists():
+            g_user = User.objects.create_user("Goutham", "", "Goutham12345")
+            g_prof, _ = UserProfile.objects.get_or_create(user=g_user)
+            g_prof.role = "client"
+            g_prof.device_limit = 5
+            g_prof.is_deleted = False
+            g_prof.save()
+            logger.info("Default client account created: Goutham")
+
+        # 3. Ensure default branch & company settings exist on fresh databases (no sample items)
+        from billing.models import Branch, CompanySettings
         if is_fresh_db:
-            default_br = Branch.get_default_branch()
-            if not Product.objects.all().exists() and not DeletedProduct.objects.all().exists():
-                Product.objects.create(name_tamil="பொன்னி அரிசி", name="Ponni Rice", sku="SKU-RICE-01", unit="KG", price=55.00, cost_price=45.00, stock_quantity=1000)
-                Product.objects.create(name_tamil="துவரம் பருப்பு", name="Toor Dal", sku="SKU-DAL-01", unit="KG", price=160.00, cost_price=140.00, stock_quantity=500)
-                Product.objects.create(name_tamil="சர்க்கரை", name="Sugar", sku="SKU-SUGAR-01", unit="KG", price=42.00, cost_price=36.00, stock_quantity=800)
-                Product.objects.create(name_tamil="காபி தூள்", name="Filter Coffee Powder", sku="SKU-COFFEE-01", unit="Pack", price=120.00, cost_price=95.00, stock_quantity=200)
-                Product.objects.create(name_tamil="ஆப்பிள் பாக்ஸ்", name="Apple Box", sku="SKU-APPLE-BOX", unit="Box", price=1200.00, cost_price=950.00, stock_quantity=50)
-            if not Customer.objects.exists():
-                Customer.objects.create(name="Ramesh Kumar", phone="9876543210")
-                Customer.objects.create(name="Suresh Store", phone="9841012345")
+            Branch.get_default_branch()
+            CompanySettings.get_settings()
 
-        # 4. Clear stale active sessions on launch so terminal is locked
+        # 4. Clear expired sessions on launch (preserves all live user sessions & live data)
         try:
             from django.contrib.sessions.models import Session
-            from billing.models import ActiveUserSession
-            Session.objects.all().delete()
-            ActiveUserSession.objects.all().delete()
+            from django.utils import timezone
+            Session.objects.filter(expire_date__lt=timezone.now()).delete()
         except Exception:
             pass
 
@@ -169,15 +222,30 @@ def find_available_port(preferred_port=8765):
 
 
 def start_waitress_server(port):
-    """Starts the production-grade Waitress WSGI server in a background thread"""
+    """Starts the production-grade Waitress WSGI server in a background thread with ThreadedWSGIServer fallback"""
     from billing_backend.wsgi import application
-    from waitress import create_server
-
-    server = create_server(application, host="127.0.0.1", port=port, threads=8)
-    server_thread = threading.Thread(target=server.run, daemon=True, name="WaitressServer")
-    server_thread.start()
-    logger.info(f"Local POS server started on http://127.0.0.1:{port}")
-    return server
+    try:
+        from waitress import create_server
+        server = create_server(application, host="127.0.0.1", port=port, threads=8)
+        server_thread = threading.Thread(target=server.run, daemon=True, name="WaitressServer")
+        server_thread.start()
+        logger.info(f"Local POS server (Waitress) started on http://127.0.0.1:{port}")
+        return server
+    except Exception as e:
+        logger.warning(f"Waitress binding notice ({e}). Falling back to native ThreadedWSGIServer...")
+        from django.core.servers.basehttp import ThreadedWSGIServer, WSGIRequestHandler
+        class QuietHandler(WSGIRequestHandler):
+            def log_message(self, format, *args): pass
+        httpd = ThreadedWSGIServer(("127.0.0.1", port), QuietHandler)
+        httpd.set_app(application)
+        server_thread = threading.Thread(target=httpd.serve_forever, daemon=True, name="ThreadedServer")
+        server_thread.start()
+        logger.info(f"Local POS server (ThreadedWSGIServer) started on http://127.0.0.1:{port}")
+        class ServerWrapper:
+            def close(self):
+                httpd.shutdown()
+                httpd.server_close()
+        return ServerWrapper()
 
 
 def main():
@@ -213,23 +281,41 @@ def main():
     server = start_waitress_server(port)
     app_url = f"http://127.0.0.1:{port}/login/"
 
-    # 3. Start Background Auto-Sync & Auto-Updater Workers
-    cloud_url = os.getenv("CLOUD_SERVER_URL", "https://billing-software-production-d0f2.up.railway.app")
-    sync_worker = get_sync_manager(server_url=cloud_url, interval_seconds=5)
-    sync_worker.start()
+    # 3. Start Background Private AIC Cloud Auto-Sync & Updater (when configured by Admin)
+    sync_mgr = None
+    updater = None
+    try:
+        from billing.device_utils import get_desktop_pos_config
+        pos_cfg = get_desktop_pos_config() or {}
+        cloud_url = (pos_cfg.get("server_url") or os.environ.get("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+    except Exception:
+        cloud_url = os.environ.get("CLOUD_SERVER_URL", "").strip().rstrip("/")
 
-    updater_worker = get_auto_updater(server_url=cloud_url)
-    updater_worker.start()
+    try:
+        from windows_app.sync_manager import get_sync_manager
+        sync_mgr = get_sync_manager(server_url=cloud_url, interval_seconds=5)
+        sync_mgr.start()
+    except Exception as e:
+        logger.warning(f"Could not start SyncManager: {e}")
+
+    try:
+        from windows_app.auto_updater import get_auto_updater
+        updater = get_auto_updater(server_url=cloud_url)
+        updater.start()
+    except Exception as e:
+        logger.warning(f"Could not start AutoUpdater: {e}")
 
     # Clean termination helper to prevent lingering background zombie processes
     def on_window_closed():
         logger.info("MathanHub desktop window closed. Exiting cleanly...")
         try:
-            updater_worker.stop()
+            if sync_mgr:
+                sync_mgr.stop()
         except Exception:
             pass
         try:
-            sync_worker.stop()
+            if updater:
+                updater.stop()
         except Exception:
             pass
         try:

@@ -71,6 +71,12 @@ def init_db():
         )
     """)
 
+    # Ensure is_gst_bill column exists on invoices
+    try:
+        cursor.execute("ALTER TABLE invoices ADD COLUMN is_gst_bill INTEGER DEFAULT 1")
+    except sqlite3.OperationalError:
+        pass
+
     # Invoice line items table
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS invoice_items (
@@ -185,19 +191,22 @@ def save_invoice(inv_data, items_data):
     discount_amount = round(float(inv_data.get("discount_amount", 0.0)), 2)
     grand_total = round(float(inv_data["grand_total"]), 2)
 
+    is_gst_bill = 1 if inv_data.get("is_gst_bill", True) else 0
+
     cur.execute("""
         INSERT INTO invoices (
             invoice_uuid, invoice_number, customer_name, customer_phone,
-            customer_email, subtotal, tax_amount, discount_amount,
+            customer_email, is_gst_bill, subtotal, tax_amount, discount_amount,
             grand_total, payment_method, payment_status, notes,
             source, sync_status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
     """, (
         inv_uuid,
         inv_data["invoice_number"],
         inv_data.get("customer_name", "Cash Customer"),
         inv_data.get("customer_phone", ""),
         inv_data.get("customer_email", ""),
+        is_gst_bill,
         subtotal,
         tax_amount,
         discount_amount,

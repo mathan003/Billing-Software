@@ -38,6 +38,7 @@ def build():
         f"--add-data={backend_dir / 'templates'};templates",
         f"--add-data={backend_dir / 'staticfiles'};staticfiles",
         f"--add-data={backend_dir / 'static'};static",
+        f"--add-data={backend_dir / '.env'};.",
         # Include search paths
         f"--paths={backend_dir}",
         f"--paths={windows_app_dir}",
@@ -47,30 +48,14 @@ def build():
         "--collect-all=webview",
         "--collect-all=whitenoise",
         "--collect-all=rest_framework",
-        # Explicit billing migrations bundling
+        # Explicit billing migrations bundling (auto-discovered)
         f"--add-data={backend_dir / 'billing' / 'migrations'};billing/migrations",
         "--hidden-import=billing.migrations",
-        "--hidden-import=billing.migrations.0001_initial",
-        "--hidden-import=billing.migrations.0002_purchase_alter_product_options_and_more",
-        "--hidden-import=billing.migrations.0003_activitylog_userprofile",
-        "--hidden-import=billing.migrations.0004_companysettings_alter_activitylog_action_type",
-        "--hidden-import=billing.migrations.0005_userprofile_avatar_base64_userprofile_avatar_image_and_more",
-        "--hidden-import=billing.migrations.0006_branch_customer_notes_invoice_branch_name_and_more",
-        "--hidden-import=billing.migrations.0007_softwareupdate_branch_client_and_more",
-        "--hidden-import=billing.migrations.0008_customer_client_invoice_client_product_client_and_more",
-        "--hidden-import=billing.migrations.0009_userprofile_access_mode_and_more",
-        "--hidden-import=billing.migrations.0010_userprofile_gst_number",
-        "--hidden-import=billing.migrations.0011_alter_companysettings_gst_number_productcategory",
-        "--hidden-import=billing.migrations.0012_registereddevice_is_verified_and_more",
-        "--hidden-import=billing.migrations.0013_invoice_customer_address_alter_product_sku_and_more",
-        "--hidden-import=billing.migrations.0014_customer_deleted_at_customer_is_deleted_and_more",
-        "--hidden-import=billing.migrations.0015_productcategory_deleted_at_and_more",
-        "--hidden-import=billing.migrations.0016_deletedclient_userprofile_deleted_at_userprofile_is_deleted",
-        "--hidden-import=billing.migrations.0017_deletedproduct",
-        "--hidden-import=billing.migrations.0018_deletedinvoice",
-        "--hidden-import=billing.migrations.0019_enforce_client_isolation",
-        "--hidden-import=billing.migrations.0020_alter_stocklog_change_type_productreturn",
-        "--hidden-import=billing.migrations.0021_companysettings_bank_branch_and_more",
+        *[
+            f"--hidden-import=billing.migrations.{p.stem}"
+            for p in sorted((backend_dir / "billing" / "migrations").glob("*.py"))
+            if p.stem != "__init__"
+        ],
         # Hidden imports for Django dynamic loading
         "--hidden-import=billing",
         "--hidden-import=billing.models",
@@ -103,9 +88,9 @@ def build():
         "--hidden-import=django.contrib.sessions.models",
         "--hidden-import=django.contrib.sessions.backends.db",
         "--hidden-import=django.db.backends.sqlite3",
+        "--hidden-import=billing.version",
         "--hidden-import=sync_manager",
         "--hidden-import=auto_updater",
-        "--hidden-import=billing.version",
         "--hidden-import=requests",
         "--hidden-import=sqlite3",
         f"--distpath={dist_dir}",
@@ -117,15 +102,6 @@ def build():
     proc = subprocess.run(cmd, cwd=str(base_dir))
 
     if proc.returncode == 0:
-        # Terminate any running SmartBillingPOS or MathanHub instances before copying
-        try:
-            subprocess.run(["taskkill", "/f", "/im", "SmartBillingPOS.exe"], capture_output=True)
-            subprocess.run(["taskkill", "/f", "/im", "MathanHub.exe"], capture_output=True)
-            import time
-            time.sleep(1)
-        except Exception:
-            pass
-
         try:
             if root_exe.exists():
                 os.remove(root_exe)
@@ -133,13 +109,14 @@ def build():
             pass
         shutil.copy2(dist_exe, root_exe)
 
-        mathanhub_exe = base_dir / "MathanHub.exe"
-        try:
-            if mathanhub_exe.exists():
-                os.remove(mathanhub_exe)
-            shutil.copy2(dist_exe, mathanhub_exe)
-        except Exception as e:
-            print(f"[!] Note: MathanHub.exe is currently open ({e}), dist/SmartBillingPOS.exe is ready.")
+        for alt_name in ("MathanHub.exe", "MathanHub_POS.exe"):
+            alt_exe = base_dir / alt_name
+            try:
+                if alt_exe.exists():
+                    os.remove(alt_exe)
+                shutil.copy2(dist_exe, alt_exe)
+            except Exception as e:
+                print(f"[!] Note: {alt_name} update notice: {e}")
 
         # Create zip package for distribution
         zip_output = base_dir / "SmartBillingPOS_Windows"
@@ -149,8 +126,8 @@ def build():
         shutil.make_archive(str(mathan_zip_output), "zip", root_dir=str(base_dir), base_dir="MathanHub.exe")
         
         # Copy to artifacts directory if exists
-        for conv_id in ["28e27bde-cb9f-4bbc-acbe-c8cc02b1bb8b", "13f8f699-258b-4440-abd3-3e754c3bb6b0", "d52feb94-acb7-4123-b76c-fd6b7e2235c8"]:
-            artifacts_dir = Path(r"C:\Users\Netcom\.gemini\antigravity\brain") / conv_id
+        for conv_id in ["57b7e731-1b0b-4dce-a93f-47783b9c8026", "28e27bde-cb9f-4bbc-acbe-c8cc02b1bb8b", "13f8f699-258b-4440-abd3-3e754c3bb6b0", "d52feb94-acb7-4123-b76c-fd6b7e2235c8"]:
+            artifacts_dir = Path(r"C:\Users\netco\.gemini\antigravity\brain") / conv_id
             if artifacts_dir.exists():
                 shutil.copy2(f"{zip_output}.zip", artifacts_dir / "SmartBillingPOS_Windows.zip")
                 shutil.copy2(f"{mathan_zip_output}.zip", artifacts_dir / "MathanHub_Windows.zip")
@@ -159,7 +136,7 @@ def build():
 
         print("\n" + "=" * 65)
         print("  STANDALONE WINDOWS EXE BUILD SUCCESSFUL!")
-        print(f"  EXEs created: {root_exe} & {mathanhub_exe}")
+        print(f"  EXEs created: {root_exe}")
         print(f"  ZIP packages: {zip_output}.zip & {mathan_zip_output}.zip")
         print("=" * 65)
     else:

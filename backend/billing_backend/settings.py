@@ -15,11 +15,15 @@ import dj_database_url
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    EXE_DIR = Path(sys.executable).resolve().parent
+    for env_candidate in (BASE_DIR / ".env", EXE_DIR / "backend" / ".env", EXE_DIR / ".env"):
+        if env_candidate.exists():
+            load_dotenv(env_candidate, override=True)
 else:
     BASE_DIR = Path(__file__).resolve().parent.parent
-
-# Load environment variables from .env file if present
-load_dotenv(BASE_DIR / ".env")
+    load_dotenv(BASE_DIR / ".env")
+    if (BASE_DIR.parent / ".env").exists():
+        load_dotenv(BASE_DIR.parent / ".env")
 
 # Quick-start development settings - unsuitable for production
 SECRET_KEY = os.getenv("SECRET_KEY", "django-insecure-nar1$lbea4&0a*chzw+7mme*yhlbu+@#p-2zi4o-^+_+je7o9p")
@@ -158,7 +162,7 @@ DB_NAME = os.getenv("DB_NAME") or os.getenv("MYSQLDATABASE", "billing_db")
 USE_SQLITE = os.getenv("USE_SQLITE", "False").lower() in ("true", "1", "yes")
 
 LOCAL_DB_PATH = os.getenv("LOCAL_DB_PATH")
-sqlite_db_file = Path(LOCAL_DB_PATH) if LOCAL_DB_PATH else (BASE_DIR / "billing_local.sqlite3")
+sqlite_db_file = Path(LOCAL_DB_PATH) if LOCAL_DB_PATH else ((BASE_DIR.parent / "billing_local.sqlite3") if (BASE_DIR.parent / "billing_local.sqlite3").exists() else (BASE_DIR / "billing_local.sqlite3"))
 
 def _check_port_open(host, port, timeout=0.8):
     import socket
@@ -281,3 +285,14 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 100,
 }
+
+# Email / OTP Notification Configuration
+EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
+EMAIL_HOST = os.getenv("EMAIL_HOST", "smtp.gmail.com")
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", 587))
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in ("true", "1", "yes")
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "billingpos27@gmail.com")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", f"MathanHub POS <{EMAIL_HOST_USER}>")
+ADMIN_OTP_EMAIL = os.getenv("ADMIN_OTP_EMAIL", "mathan9361m@gmail.com")
+

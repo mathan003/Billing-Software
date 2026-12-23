@@ -1,0 +1,663 @@
+{% extends "billing/base.html" %}
+
+{% block title %}Purchases & Supplier Ledger | MathanHub{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+    <div>
+        <h4 class="fw-bold mb-0"><i class="fa-solid fa-cart-flatbed text-primary me-2"></i>Purchases & Supplier Payables <span class="text-muted fs-6 fw-normal">(கொள்முதல் விவரம்)</span></h4>
+        <p class="text-muted small mb-0">Track supplier purchase bills, GST, item inward stock, and pending supplier balances</p>
+    </div>
+    <div class="d-flex flex-wrap gap-2">
+        <a href="{% url 'billing:purchase_export_csv' %}?search={{ search|urlencode }}&status={{ status_filter|urlencode }}&method={{ method_filter|urlencode }}&start_date={{ start_date|urlencode }}&end_date={{ end_date|urlencode }}" class="btn btn-outline-success btn-sm fw-semibold">
+            <i class="fa-solid fa-file-csv me-1"></i> Export CSV
+        </a>
+        <a href="{% url 'billing:purchase_export_pdf' %}?search={{ search|urlencode }}&status={{ status_filter|urlencode }}&method={{ method_filter|urlencode }}&start_date={{ start_date|urlencode }}&end_date={{ end_date|urlencode }}" class="btn btn-outline-danger btn-sm fw-semibold">
+            <i class="fa-solid fa-file-pdf me-1"></i> Export PDF
+        </a>
+        <button type="button" class="btn btn-primary-custom btn-sm" data-bs-toggle="modal" data-bs-target="#addPurchaseModal">
+            <i class="fa-solid fa-plus me-1"></i> New Purchase Bill
+        </button>
+    </div>
+</div>
+
+<!-- 4 KPI Stat Cards -->
+<div class="row g-3 mb-3">
+    <div class="col-6 col-lg-3">
+        <div class="card card-stat p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <div class="small text-secondary fw-semibold">Total Purchases</div>
+                    <h4 class="fw-bold mb-0 mt-1 text-dark">₹{{ summary.total_amount|floatformat:2 }}</h4>
+                    <div class="small text-muted mt-1">{{ summary.count }} Bill(s)</div>
+                </div>
+                <div class="stat-icon bg-primary-subtle text-primary">
+                    <i class="fa-solid fa-bag-shopping"></i>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card card-stat p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <div class="small text-secondary fw-semibold">This Month</div>
+                    <h4 class="fw-bold mb-0 mt-1 text-primary">₹{{ summary.month_total|floatformat:2 }}</h4>
+                    <div class="small text-muted mt-1">Current month buy</div>
+                </div>
+                <div class="stat-icon bg-info-subtle text-info">
+                    <i class="fa-solid fa-calendar-check"></i>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card card-stat p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <div class="small text-secondary fw-semibold">Paid to Suppliers</div>
+                    <h4 class="fw-bold mb-0 mt-1 text-success">₹{{ summary.total_paid|floatformat:2 }}</h4>
+                    <div class="small text-muted mt-1">Settled amount</div>
+                </div>
+                <div class="stat-icon bg-success-subtle text-success">
+                    <i class="fa-solid fa-circle-check"></i>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-lg-3">
+        <div class="card card-stat p-3 h-100">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <div class="small text-secondary fw-semibold">Pending Payables</div>
+                    <h4 class="fw-bold mb-0 mt-1 text-danger">₹{{ summary.total_pending|floatformat:2 }}</h4>
+                    <div class="small text-muted mt-1">Supplier balance due</div>
+                </div>
+                <div class="stat-icon bg-danger-subtle text-danger">
+                    <i class="fa-solid fa-clock-rotate-left"></i>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Search & Date Range Filters -->
+<div class="card border-0 shadow-sm rounded-4 bg-white p-3 mb-3">
+    <form method="get" class="row g-2 align-items-end">
+        <div class="col-12 col-md-3">
+            <label class="form-label small fw-semibold text-muted mb-1">Search Supplier / PO / Ref</label>
+            <div class="input-group input-group-sm">
+                <span class="input-group-text bg-light"><i class="fa-solid fa-magnifying-glass text-muted"></i></span>
+                <input type="text" name="search" class="form-control bg-light" value="{{ search }}" placeholder="Supplier, PO#, Phone, Bill Ref...">
+            </div>
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold text-muted mb-1">From Date</label>
+            <input type="date" name="start_date" class="form-control form-control-sm bg-light" value="{{ start_date }}">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold text-muted mb-1">To Date</label>
+            <input type="date" name="end_date" class="form-control form-control-sm bg-light" value="{{ end_date }}">
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold text-muted mb-1">Payment Status</label>
+            <select name="status" class="form-select form-select-sm bg-light" onchange="this.form.submit()">
+                <option value="">All Status</option>
+                <option value="Paid" {% if status_filter == "Paid" %}selected{% endif %}>Paid</option>
+                <option value="Partial" {% if status_filter == "Partial" %}selected{% endif %}>Partial</option>
+                <option value="Pending" {% if status_filter == "Pending" %}selected{% endif %}>Pending Due</option>
+            </select>
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small fw-semibold text-muted mb-1">Payment Mode</label>
+            <select name="method" class="form-select form-select-sm bg-light" onchange="this.form.submit()">
+                <option value="">All Modes</option>
+                <option value="Cash" {% if method_filter == "Cash" %}selected{% endif %}>Cash</option>
+                <option value="Online" {% if method_filter == "Online" %}selected{% endif %}>Online / UPI</option>
+                <option value="Bank Transfer" {% if method_filter == "Bank Transfer" %}selected{% endif %}>Bank Transfer</option>
+                <option value="Credit" {% if method_filter == "Credit" %}selected{% endif %}>Credit</option>
+            </select>
+        </div>
+        <div class="col-12 col-md-1 d-flex gap-1">
+            <button type="submit" class="btn btn-dark btn-sm w-100"><i class="fa-solid fa-filter"></i></button>
+            {% if search or status_filter or method_filter or start_date or end_date %}
+                <a href="{% url 'billing:purchase_list' %}" class="btn btn-light btn-sm border" title="Reset"><i class="fa-solid fa-xmark"></i></a>
+            {% endif %}
+        </div>
+    </form>
+</div>
+
+<!-- Purchase Ledger Table -->
+<div class="card border-0 shadow-sm rounded-4 bg-white p-3 p-lg-4">
+    <div class="table-responsive" style="max-height: 620px; overflow-y: auto;">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light small text-muted position-sticky top-0 bg-white" style="z-index: 2;">
+                <tr>
+                    <th>PO Number</th>
+                    <th>Date</th>
+                    <th>Supplier & Bill Ref</th>
+                    <th>Items Summary</th>
+                    <th class="text-end">Total (₹)</th>
+                    <th class="text-end">Paid (₹)</th>
+                    <th class="text-end">Balance (₹)</th>
+                    <th class="text-center">Status</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for pur in purchases %}
+                <tr>
+                    <td>
+                        <div class="fw-bold text-primary font-monospace">{{ pur.purchase_number }}</div>
+                        <span class="badge bg-light text-secondary border" style="font-size: 0.68rem;">{{ pur.payment_method }}</span>
+                    </td>
+                    <td class="small text-muted">{{ pur.purchase_date|date:"d M Y" }}</td>
+                    <td>
+                        <div class="fw-semibold text-dark">{{ pur.supplier_company_name|default:pur.supplier_name }}</div>
+                        <div class="small text-muted">
+                            {% if pur.mobile %}<i class="fa-solid fa-phone me-1" style="font-size: 10px;"></i>{{ pur.mobile }}{% endif %}
+                            {% if pur.invoice_number %} • Ref: <span class="fw-semibold text-dark">{{ pur.invoice_number }}</span>{% endif %}
+                        </div>
+                        {% if pur.gstin %}
+                            <div class="small font-monospace text-secondary" style="font-size: 0.7rem;">GSTIN: {{ pur.gstin }}</div>
+                        {% endif %}
+                    </td>
+                    <td class="small">
+                        {% with p_items=pur.items.all %}
+                            {% if p_items %}
+                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle">{{ p_items|length }} item(s)</span>
+                                <div class="text-muted text-truncate mt-1" style="max-width: 210px;">
+                                    {% for it in p_items|slice:":2" %}{{ it.item_name }} ({{ it.quantity }} {{ it.unit }}){% if not forloop.last %}, {% endif %}{% endfor %}
+                                </div>
+                            {% else %}
+                                <span class="text-muted text-truncate d-inline-block" style="max-width: 210px;" title="{{ pur.notes }}">{{ pur.notes|default:"Direct Purchase Entry" }}</span>
+                            {% endif %}
+                        {% endwith %}
+                    </td>
+                    <td class="text-end fw-bold text-dark">₹{{ pur.total_amount|floatformat:2 }}</td>
+                    <td class="text-end fw-semibold text-success">₹{{ pur.paid_amount|floatformat:2 }}</td>
+                    <td class="text-end fw-bold {% if pur.balance_amount > 0 %}text-danger{% else %}text-muted{% endif %}">
+                        ₹{{ pur.balance_amount|floatformat:2 }}
+                    </td>
+                    <td class="text-center">
+                        {% if pur.payment_status == "Paid" %}
+                            <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1">Paid</span>
+                        {% elif pur.payment_status == "Partial" %}
+                            <span class="badge bg-warning-subtle text-warning-emphasis border border-warning px-2 py-1">Partial</span>
+                        {% else %}
+                            <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1">Pending</span>
+                        {% endif %}
+                    </td>
+                    <td class="text-end">
+                        <div class="btn-group btn-group-sm">
+                            <button type="button" class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#viewPurchaseModal{{ pur.id }}" title="View Purchase Details">
+                                <i class="fa-solid fa-eye"></i>
+                            </button>
+                            {% if pur.balance_amount > 0 %}
+                            <button type="button" class="btn btn-outline-success" data-bs-toggle="modal" data-bs-target="#payPurchaseModal{{ pur.id }}" title="Record Supplier Payment">
+                                <i class="fa-solid fa-money-bill-wave"></i> Pay
+                            </button>
+                            {% endif %}
+                            <button type="button" class="btn btn-outline-dark" data-bs-toggle="modal" data-bs-target="#editPurchaseModal{{ pur.id }}" title="Edit Purchase">
+                                <i class="fa-solid fa-pen-to-square"></i>
+                            </button>
+                            <button type="button" class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#deletePurchaseModal{{ pur.id }}" title="Delete Purchase">
+                                <i class="fa-solid fa-trash-can"></i>
+                            </button>
+                        </div>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="9" class="text-center py-5 text-muted">
+                        <i class="fa-solid fa-cart-flatbed fa-3x mb-2 d-block text-secondary"></i>
+                        No purchase records found. Click <strong>+ New Purchase Bill</strong> to record supplier purchases.
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Row Modals for Existing Purchases -->
+{% for pur in purchases %}
+    <div class="modal fade" id="viewPurchaseModal{{ pur.id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow">
+                <div class="modal-header border-0 bg-light">
+                    <div>
+                        <h5 class="modal-title fw-bold text-primary mb-0">Purchase #{{ pur.purchase_number }}</h5>
+                        <small class="text-muted">{{ pur.purchase_date|date:"d M Y" }} {% if pur.invoice_number %}• Supplier Bill Ref: {{ pur.invoice_number }}{% endif %}</small>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-6">
+                            <div class="p-3 bg-light rounded-3 h-100 small">
+                                <div class="fw-bold text-secondary text-uppercase mb-1" style="font-size: 0.7rem;">Supplier Details</div>
+                                <div class="fw-bold fs-6 text-dark">{{ pur.supplier_company_name|default:pur.supplier_name }}</div>
+                                {% if pur.mobile %}<div>Phone: {{ pur.mobile }}</div>{% endif %}
+                                {% if pur.gstin %}<div>GSTIN: <span class="font-monospace">{{ pur.gstin }}</span></div>{% endif %}
+                                {% if pur.billing_address %}<div class="text-muted mt-1">{{ pur.billing_address }}</div>{% endif %}
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="p-3 bg-light rounded-3 h-100 small">
+                                <div class="fw-bold text-secondary text-uppercase mb-1" style="font-size: 0.7rem;">Payment Summary</div>
+                                <div class="d-flex justify-content-between"><span>Subtotal:</span><span class="fw-semibold">₹{{ pur.subtotal|floatformat:2 }}</span></div>
+                                <div class="d-flex justify-content-between"><span>Tax:</span><span class="fw-semibold">₹{{ pur.tax_amount|floatformat:2 }}</span></div>
+                                <div class="d-flex justify-content-between"><span>Discount:</span><span class="fw-semibold">- ₹{{ pur.discount_amount|floatformat:2 }}</span></div>
+                                <hr class="my-1">
+                                <div class="d-flex justify-content-between fw-bold text-dark"><span>Grand Total:</span><span>₹{{ pur.total_amount|floatformat:2 }}</span></div>
+                                <div class="d-flex justify-content-between text-success fw-semibold"><span>Paid ({{ pur.payment_method }}):</span><span>₹{{ pur.paid_amount|floatformat:2 }}</span></div>
+                                <div class="d-flex justify-content-between text-danger fw-bold"><span>Balance Payable:</span><span>₹{{ pur.balance_amount|floatformat:2 }}</span></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {% if pur.items.all %}
+                    <h6 class="fw-bold small text-uppercase text-secondary mb-2">Purchased Items</h6>
+                    <div class="table-responsive">
+                        <table class="table table-sm table-bordered align-middle small mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th>Item</th>
+                                    <th>Unit</th>
+                                    <th class="text-end">Rate (₹)</th>
+                                    <th class="text-end">Qty</th>
+                                    <th class="text-end">Tax (₹)</th>
+                                    <th class="text-end">Total (₹)</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for it in pur.items.all %}
+                                <tr>
+                                    <td class="fw-semibold">{{ it.item_name }}</td>
+                                    <td>{{ it.unit }}</td>
+                                    <td class="text-end">₹{{ it.unit_price|floatformat:2 }}</td>
+                                    <td class="text-end">{{ it.quantity }}</td>
+                                    <td class="text-end">₹{{ it.tax_amount|floatformat:2 }}</td>
+                                    <td class="text-end fw-bold">₹{{ it.total_price|floatformat:2 }}</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% endif %}
+                    {% if pur.notes %}
+                        <div class="mt-3 p-2 bg-light rounded-3 small text-muted"><strong>Notes:</strong> {{ pur.notes }}</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {% if pur.balance_amount > 0 %}
+    <div class="modal fade" id="payPurchaseModal{{ pur.id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow">
+                <div class="modal-header border-0">
+                    <h5 class="modal-title fw-bold text-success"><i class="fa-solid fa-money-bill-wave me-2"></i>Pay Supplier ({{ pur.purchase_number }})</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <form method="post" action="{% url 'billing:purchase_pay' pur.id %}">
+                    {% csrf_token %}
+                    <div class="modal-body">
+                        <div class="p-3 bg-light rounded-3 mb-3 small">
+                            <div class="d-flex justify-content-between"><span>Supplier:</span><strong>{{ pur.supplier_company_name|default:pur.supplier_name }}</strong></div>
+                            <div class="d-flex justify-content-between"><span>Total Bill:</span><strong>₹{{ pur.total_amount|floatformat:2 }}</strong></div>
+                            <div class="d-flex justify-content-between text-danger fw-bold"><span>Pending Balance:</span><span>₹{{ pur.balance_amount|floatformat:2 }}</span></div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">Payment Amount (₹) *</label>
+                            <input type="number" step="0.01" min="0.01" name="amount" class="form-control fw-bold text-success" value="{{ pur.balance_amount }}" required>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">Payment Mode</label>
+                            <select name="payment_method" class="form-select">
+                                <option value="Cash">Cash</option>
+                                <option value="Online">Online / UPI</option>
+                                <option value="Bank Transfer">Bank Transfer</option>
+                            </select>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label small fw-semibold">Notes / Reference</label>
+                            <input type="text" name="notes" class="form-control" placeholder="UTR / Receipt note">
+                        </div>
+                    </div>
+                    <div class="modal-footer border-0">
+                        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-success fw-bold px-4">Record Payment</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="modal fade" id="editPurchaseModal{{ pur.id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow">
+                <div class="modal-header border-0">
+                    <h5 class="modal-title fw-bold"><i class="fa-solid fa-pen-to-square text-primary me-2"></i>Edit Purchase #{{ pur.purchase_number }}</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <form method="post" action="{% url 'billing:purchase_edit' pur.id %}">
+                    {% csrf_token %}
+                    <div class="modal-body">
+                        <div class="row g-2 mb-3">
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Purchase Date</label>
+                                <input type="date" name="purchase_date" class="form-control" value="{{ pur.purchase_date|date:'Y-m-d' }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Supplier Name *</label>
+                                <input type="text" name="supplier_name" class="form-control" value="{{ pur.supplier_company_name|default:pur.supplier_name }}" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Supplier Phone</label>
+                                <input type="tel" name="supplier_phone" class="form-control" value="{{ pur.mobile }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Supplier GSTIN</label>
+                                <input type="text" name="supplier_gstin" class="form-control" value="{{ pur.gstin }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Supplier Invoice / Bill No.</label>
+                                <input type="text" name="invoice_ref" class="form-control" value="{{ pur.invoice_number }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Payment Mode</label>
+                                <select name="payment_method" class="form-select">
+                                    <option value="Cash" {% if pur.payment_method == "Cash" %}selected{% endif %}>Cash</option>
+                                    <option value="Online" {% if pur.payment_method == "Online" %}selected{% endif %}>Online / UPI</option>
+                                    <option value="Bank Transfer" {% if pur.payment_method == "Bank Transfer" %}selected{% endif %}>Bank Transfer</option>
+                                    <option value="Credit" {% if pur.payment_method == "Credit" %}selected{% endif %}>Credit</option>
+                                </select>
+                            </div>
+                            <div class="col-12">
+                                <label class="form-label small fw-semibold">Supplier Address</label>
+                                <input type="text" name="supplier_address" class="form-control" value="{{ pur.billing_address }}">
+                            </div>
+                        </div>
+
+                        <div class="row g-2 mb-3 p-3 bg-light rounded-3">
+                            <div class="col-md-4">
+                                <label class="form-label small fw-semibold">Discount (₹)</label>
+                                <input type="number" step="0.01" min="0" name="discount_amount" class="form-control" value="{{ pur.discount_amount }}">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-bold text-primary">Total Amount (₹) *</label>
+                                <input type="number" step="0.01" min="0" name="total_amount" class="form-control fw-bold" value="{{ pur.total_amount }}" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label small fw-bold text-success">Paid Amount (₹)</label>
+                                <input type="number" step="0.01" min="0" name="paid_amount" class="form-control fw-bold text-success" value="{{ pur.paid_amount }}">
+                            </div>
+                        </div>
+
+                        <div class="mb-2">
+                            <label class="form-label small fw-semibold">Notes</label>
+                            <textarea name="notes" class="form-control" rows="2">{{ pur.notes }}</textarea>
+                        </div>
+                    </div>
+                    <div class="modal-footer border-0">
+                        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary-custom px-4">Save Changes</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal fade" id="deletePurchaseModal{{ pur.id }}" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content rounded-4 border-0 shadow">
+                <div class="modal-header bg-danger text-white border-0">
+                    <h5 class="modal-title fw-bold"><i class="fa-solid fa-trash-can me-2"></i>Delete Purchase #{{ pur.purchase_number }}</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <form method="post" action="{% url 'billing:purchase_delete' pur.id %}">
+                    {% csrf_token %}
+                    <div class="modal-body p-4">
+                        <p class="mb-2">Are you sure you want to delete Purchase <strong>#{{ pur.purchase_number }}</strong> from <strong>{{ pur.supplier_company_name|default:pur.supplier_name }}</strong> (₹{{ pur.total_amount|floatformat:2 }})?</p>
+                    </div>
+                    <div class="modal-footer border-0">
+                        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger fw-bold">Delete Purchase</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+{% endfor %}
+
+<!-- Add New Purchase Modal -->
+<div class="modal fade" id="addPurchaseModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered">
+        <div class="modal-content rounded-4 border-0 shadow">
+            <div class="modal-header border-0 bg-primary text-white rounded-top-4">
+                <h5 class="modal-title fw-bold"><i class="fa-solid fa-cart-plus me-2"></i>Record New Supplier Purchase Bill</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <form method="post" action="{% url 'billing:purchase_add' %}" id="addPurchaseForm">
+                {% csrf_token %}
+                <div class="modal-body p-4">
+                    <div class="row g-2 mb-3">
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">Purchase Date *</label>
+                            <input type="date" name="purchase_date" class="form-control bg-light fw-semibold" value="{{ today_date_str }}" required>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">Select Existing Supplier</label>
+                            <select name="supplier_id" class="form-select bg-light" id="purSupplierSelect" onchange="onSelectPurchaseSupplier(this)">
+                                <option value="">-- Enter Manually or Select --</option>
+                                {% for s in suppliers %}
+                                    <option value="{{ s.id }}" data-name="{{ s.company_name }}" data-phone="{{ s.mobile }}" data-gst="{{ s.gstin }}" data-addr="{{ s.billing_address }}">
+                                        {{ s.company_name }}{% if s.mobile %} ({{ s.mobile }}){% endif %}
+                                    </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">Supplier / Vendor Name *</label>
+                            <input type="text" name="supplier_name" id="purSupNameInput" class="form-control" placeholder="e.g. Sri Murugan Traders" required>
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">Supplier Phone</label>
+                            <input type="tel" name="supplier_phone" id="purSupPhoneInput" class="form-control" placeholder="Mobile / Landline">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">Supplier Bill / Ref No.</label>
+                            <input type="text" name="invoice_ref" class="form-control" placeholder="e.g. INV-2026-412">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-semibold">Supplier GSTIN (Optional)</label>
+                            <input type="text" name="supplier_gstin" id="purSupGstInput" class="form-control" placeholder="15-digit GSTIN">
+                        </div>
+                        <div class="col-12 col-md-6">
+                            <label class="form-label small fw-semibold">Supplier Address</label>
+                            <input type="text" name="supplier_address" id="purSupAddrInput" class="form-control" placeholder="Address / City">
+                        </div>
+                    </div>
+
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h6 class="fw-bold mb-0 text-dark"><i class="fa-solid fa-boxes-stacked text-primary me-1"></i>Purchased Items</h6>
+                        <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" onclick="addPurchaseItemRow()">
+                            <i class="fa-solid fa-plus me-1"></i> Add Item Row
+                        </button>
+                    </div>
+                    <div class="table-responsive mb-3">
+                        <table class="table table-sm table-bordered align-middle mb-0">
+                            <thead class="table-light small">
+                                <tr>
+                                    <th style="width: 26%;">Link Product (Optional)</th>
+                                    <th style="width: 22%;">Item Name *</th>
+                                    <th style="width: 10%;">Unit</th>
+                                    <th style="width: 12%;">Buy Rate (₹)</th>
+                                    <th style="width: 10%;">Qty</th>
+                                    <th style="width: 8%;">Tax %</th>
+                                    <th style="width: 10%;" class="text-end">Total (₹)</th>
+                                    <th style="width: 4%;"></th>
+                                </tr>
+                            </thead>
+                            <tbody id="purchaseItemsBody"></tbody>
+                        </table>
+                    </div>
+
+                    <div class="form-check form-switch mb-3">
+                        <input class="form-check-input" type="checkbox" name="update_stock" id="updateStockCheck" checked>
+                        <label class="form-check-label small fw-semibold text-success" for="updateStockCheck">
+                            Automatically add linked product quantities to available Stock Inventory (RESTOCK)
+                        </label>
+                    </div>
+
+                    <div class="row g-2 p-3 bg-light rounded-3">
+                        <div class="col-6 col-md-2">
+                            <label class="form-label small fw-semibold">Discount (₹)</label>
+                            <input type="number" step="0.01" min="0" name="discount_amount" id="purDiscountInput" class="form-control" value="0.00" oninput="recalcPurchaseTotals()">
+                        </div>
+                        <div class="col-6 col-md-3">
+                            <label class="form-label small fw-bold text-primary">Total Amount (₹) *</label>
+                            <input type="number" step="0.01" min="0" name="total_amount" id="purTotalInput" class="form-control fw-bold text-primary" value="0.00" required>
+                        </div>
+                        <div class="col-6 col-md-2">
+                            <label class="form-label small fw-semibold">Payment Mode</label>
+                            <select name="payment_method" id="purMethodSelect" class="form-select" onchange="onPurMethodChange()">
+                                <option value="Cash">Cash</option>
+                                <option value="Online">Online / UPI</option>
+                                <option value="Bank Transfer">Bank Transfer</option>
+                                <option value="Credit">Credit / Due</option>
+                            </select>
+                        </div>
+                        <div class="col-6 col-md-2">
+                            <label class="form-label small fw-bold text-success">Paid Amount (₹)</label>
+                            <input type="number" step="0.01" min="0" name="paid_amount" id="purPaidInput" class="form-control fw-bold text-success" value="0.00">
+                        </div>
+                        <div class="col-12 col-md-3">
+                            <label class="form-label small fw-semibold">Remarks / Notes</label>
+                            <input type="text" name="notes" class="form-control" placeholder="Optional remarks...">
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-0">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary-custom px-4">
+                        <i class="fa-solid fa-floppy-disk me-1"></i> Save Purchase Bill
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<template id="purchaseRowTemplate">
+    <tr class="pur-item-row">
+        <td>
+            <select name="product_id[]" class="form-select form-select-sm pur-prod-select" onchange="onPurProdSelect(this)">
+                <option value="">-- Custom / Non-Catalog --</option>
+                {% for p in products %}
+                    <option value="{{ p.id }}" data-name="{{ p.display_name }}" data-unit="{{ p.unit }}" data-cost="{{ p.cost_price|default:p.price }}" data-tax="{{ p.tax_percent }}">
+                        {{ p.display_name }}
+                    </option>
+                {% endfor %}
+            </select>
+        </td>
+        <td><input type="text" name="item_name[]" class="form-control form-control-sm pur-name-input" placeholder="Item description"></td>
+        <td>
+            <select name="unit[]" class="form-select form-select-sm pur-unit-select">
+                <option value="KG">KG</option>
+                <option value="Gram">Gram</option>
+                <option value="Pack">Pack</option>
+                <option value="Box">Box</option>
+                <option value="Pcs" selected>Pcs</option>
+                <option value="Ltr">Ltr</option>
+                <option value="Set">Set</option>
+                <option value="Nos">Nos</option>
+            </select>
+        </td>
+        <td><input type="number" step="0.01" min="0" name="unit_price[]" class="form-control form-control-sm text-end pur-rate-input" value="0.00" oninput="recalcPurchaseTotals()"></td>
+        <td><input type="number" step="0.01" min="0.01" name="quantity[]" class="form-control form-control-sm text-center pur-qty-input" value="1" oninput="recalcPurchaseTotals()"></td>
+        <td><input type="number" step="0.01" min="0" name="tax_percent[]" class="form-control form-control-sm text-end pur-tax-input" value="0.00" oninput="recalcPurchaseTotals()"></td>
+        <td class="text-end fw-bold pur-row-total">₹0.00</td>
+        <td class="text-center">
+            <button type="button" class="btn btn-sm btn-outline-danger py-0 px-1" onclick="removePurRow(this)"><i class="fa-solid fa-xmark"></i></button>
+        </td>
+    </tr>
+</template>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    function onSelectPurchaseSupplier(sel) {
+        const opt = sel.options[sel.selectedIndex];
+        if (opt && opt.value) {
+            document.getElementById('purSupNameInput').value = opt.dataset.name || '';
+            document.getElementById('purSupPhoneInput').value = opt.dataset.phone || '';
+            document.getElementById('purSupGstInput').value = opt.dataset.gst || '';
+            document.getElementById('purSupAddrInput').value = opt.dataset.addr || '';
+        }
+    }
+
+    function addPurchaseItemRow() {
+        const tpl = document.getElementById('purchaseRowTemplate');
+        const clone = tpl.content.cloneNode(true);
+        document.getElementById('purchaseItemsBody').appendChild(clone);
+    }
+
+    function removePurRow(btn) {
+        const rows = document.querySelectorAll('#purchaseItemsBody .pur-item-row');
+        if (rows.length > 1) {
+            btn.closest('tr').remove();
+            recalcPurchaseTotals();
+        }
+    }
+
+    function onPurProdSelect(sel) {
+        const opt = sel.options[sel.selectedIndex];
+        const row = sel.closest('tr');
+        if (opt && opt.value) {
+            row.querySelector('.pur-name-input').value = opt.dataset.name || '';
+            row.querySelector('.pur-unit-select').value = opt.dataset.unit || 'Pcs';
+            row.querySelector('.pur-rate-input').value = parseFloat(opt.dataset.cost || 0).toFixed(2);
+            row.querySelector('.pur-tax-input').value = parseFloat(opt.dataset.tax || 0).toFixed(2);
+        }
+        recalcPurchaseTotals();
+    }
+
+    function recalcPurchaseTotals() {
+        let grandSub = 0;
+        let grandTax = 0;
+        document.querySelectorAll('#purchaseItemsBody .pur-item-row').forEach(row => {
+            const rate = parseFloat(row.querySelector('.pur-rate-input').value) || 0;
+            const qty = parseFloat(row.querySelector('.pur-qty-input').value) || 0;
+            const taxPct = parseFloat(row.querySelector('.pur-tax-input').value) || 0;
+            const sub = rate * qty;
+            const tax = (sub * taxPct) / 100;
+            const tot = sub + tax;
+            row.querySelector('.pur-row-total').textContent = '₹' + tot.toFixed(2);
+            grandSub += sub;
+            grandTax += tax;
+        });
+        const disc = parseFloat(document.getElementById('purDiscountInput').value) || 0;
+        const net = Math.max(0, grandSub + grandTax - disc);
+        document.getElementById('purTotalInput').value = net.toFixed(2);
+        const method = document.getElementById('purMethodSelect').value;
+        if (method !== 'Credit') {
+            document.getElementById('purPaidInput').value = net.toFixed(2);
+        }
+    }
+
+    function onPurMethodChange() {
+        const method = document.getElementById('purMethodSelect').value;
+        const tot = parseFloat(document.getElementById('purTotalInput').value) || 0;
+        document.getElementById('purPaidInput').value = (method === 'Credit') ? '0.00' : tot.toFixed(2);
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        addPurchaseItemRow();
+    });
+</script>
+{% endblock %}

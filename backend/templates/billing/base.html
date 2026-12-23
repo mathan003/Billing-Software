@@ -277,9 +277,11 @@
             </a>
 
             <div class="d-flex align-items-center gap-2 d-lg-none">
+                {% if not is_admin_user %}
                 <a href="{% url 'billing:billing_page' %}" class="btn btn-sm btn-primary-custom">
                     <i class="fa-solid fa-plus"></i> Bill
                 </a>
+                {% endif %}
                 <button class="navbar-toggler border-0" type="button" data-bs-toggle="collapse" data-bs-target="#navMenu" aria-label="Toggle navigation">
                     <i class="fa-solid fa-bars text-secondary"></i>
                 </button>
@@ -297,6 +299,7 @@
                                 </span>
                             </a>
                         </li>
+                        {% if not is_admin_user %}
                         <li class="nav-item">
                             <a class="nav-link {% if request.resolver_match.url_name == 'billing_page' %}active{% endif %}" href="{% url 'billing:billing_page' %}{{ sec_param }}" title="Quick Bill (பில்லிங்)">
                                 <i class="fa-solid fa-bolt text-warning"></i>
@@ -306,6 +309,7 @@
                                 </span>
                             </a>
                         </li>
+                        {% endif %}
                         <li class="nav-item">
                             <a class="nav-link {% if request.resolver_match.url_name == 'reports_dashboard' %}active{% endif %}" href="{% url 'billing:reports_dashboard' %}" title="Reports (அறிக்கைகள்)">
                                 <i class="fa-solid fa-chart-line text-primary"></i>
@@ -330,6 +334,24 @@
                                 <span class="nav-text-block">
                                     <span class="nav-en">Customers</span>
                                     <span class="nav-ta">வாடிக்கையாளர்</span>
+                                </span>
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link {% if 'supplier' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'billing:supplier_list' %}" title="Suppliers (சப்ளையர்கள்)">
+                                <i class="fa-solid fa-truck-field text-warning"></i>
+                                <span class="nav-text-block">
+                                    <span class="nav-en">Suppliers</span>
+                                    <span class="nav-ta">சப்ளையர்கள்</span>
+                                </span>
+                            </a>
+                        </li>
+                        <li class="nav-item">
+                            <a class="nav-link {% if 'purchase' in request.resolver_match.url_name %}active{% endif %}" href="{% url 'billing:purchase_list' %}{{ sec_param }}" title="Purchases (கொள்முதல்)">
+                                <i class="fa-solid fa-cart-flatbed text-primary"></i>
+                                <span class="nav-text-block">
+                                    <span class="nav-en">Purchases</span>
+                                    <span class="nav-ta">கொள்முதல்</span>
                                 </span>
                             </a>
                         </li>
@@ -380,17 +402,11 @@
                 </div>
 
                 <div class="d-flex align-items-center gap-1.5 gap-md-2 flex-shrink-0 ms-lg-auto pt-2 pt-lg-0 border-top border-lg-0">
-                    <!-- Real-Time Auto-Sync Live Indicator (Online/Offline Mode) -->
-                    <div id="syncStatusBadgeContainer" class="d-inline-flex align-items-center flex-shrink-0">
-                        <button type="button" class="btn btn-sm rounded-pill px-2 py-1 border d-inline-flex align-items-center gap-1 shadow-sm text-decoration-none bg-white" id="globalSyncBtn" title="Network status & Auto-sync. Click to view sync details and status." data-bs-toggle="modal" data-bs-target="#syncStatusModal" onclick="openSyncModalAndRefresh()">
-                            <span class="spinner-grow spinner-grow-sm text-success d-none" id="syncSpinner" role="status" style="width: 8px; height: 8px;"></span>
-                            <i class="fa-solid fa-cloud-check text-success" id="syncStatusIcon"></i>
-                            <span class="small fw-semibold text-dark d-none d-sm-inline" id="syncStatusText" style="font-size: 0.78rem;">Online</span>
-                            <span class="badge bg-warning text-dark small d-none" id="unsyncedCountBadge" style="font-size: 0.7rem;">0 pending</span>
-                        </button>
-                    </div>
-
                     {% if user.is_authenticated %}
+                        <button type="button" id="navCloudSyncBadge" class="btn btn-sm btn-light border rounded-pill px-2.5 py-1 d-flex align-items-center gap-1.5 shadow-sm flex-shrink-0" data-bs-toggle="modal" data-bs-target="#syncStatusModal" title="Private AIC Cloud Sync & Admin Configuration">
+                            <i class="fa-solid fa-cloud text-secondary" id="navCloudSyncIcon"></i>
+                            <span class="small fw-semibold d-none d-xl-inline" id="navCloudSyncLabel">AIC Cloud</span>
+                        </button>
                         <div class="dropdown flex-shrink-0">
                             <button class="btn btn-light border dropdown-toggle d-flex align-items-center gap-1.5 rounded-pill px-2 px-sm-2.5 py-1 shadow-sm flex-shrink-0" type="button" data-bs-toggle="dropdown" style="white-space: nowrap;">
                                 {% if user.profile.avatar_url %}
@@ -443,6 +459,16 @@
                                     </a>
                                 </li>
                                 <li>
+                                    <a class="dropdown-item small fw-semibold text-dark rounded-2 py-2" href="{% url 'billing:purchase_list' %}{{ sec_param }}">
+                                        <i class="fa-solid fa-cart-flatbed me-2 text-primary"></i> Purchases &amp; Vendor Bills (கொள்முதல்)
+                                    </a>
+                                </li>
+                                <li>
+                                    <a class="dropdown-item small fw-semibold text-dark rounded-2 py-2" href="{% url 'billing:sync_status' %}">
+                                        <i class="fa-solid fa-cloud-arrow-up me-2 text-info"></i> AIC Cloud Sync Settings
+                                    </a>
+                                </li>
+                                <li>
                                     <a class="dropdown-item small fw-semibold text-dark rounded-2 py-2" href="{% url 'billing:reports_dashboard' %}{{ sec_param }}">
                                         <i class="fa-solid fa-chart-line me-2 text-success"></i> Statements & Reports
                                     </a>
@@ -454,12 +480,6 @@
                                             <span class="badge bg-danger rounded-pill px-2 py-0" style="font-size: 0.65rem;">{{ recycle_bin_count }}</span>
                                         {% endif %}
                                     </a>
-                                </li>
-                                <li>
-                                    <button type="button" class="dropdown-item small fw-semibold text-dark rounded-2 py-2 d-flex align-items-center justify-content-between" data-bs-toggle="modal" data-bs-target="#clientSoftwareUpdateModal">
-                                        <span><i class="fa-solid fa-arrows-rotate me-2 text-primary"></i> Software Update (புதுப்பிப்பு)</span>
-                                        <span class="badge bg-primary-subtle text-primary border rounded-pill px-2 py-0" style="font-size: 0.65rem;">{{ current_app_version|default:"v2.5.1" }}</span>
-                                    </button>
                                 </li>
                                 {% if is_admin_user %}
                                     <li><hr class="dropdown-divider my-1"></li>
@@ -514,139 +534,6 @@
         </div>
     </footer>
 
-    <!-- Software Update Sticky Banner (Appears at bottom of client app when update is published by Admin, hidden on dashboard) -->
-    {% if available_software_update and request.resolver_match.url_name != 'dashboard' and request.path != '/' %}
-    <div id="softwareUpdateBanner" class="position-fixed bottom-0 start-0 end-0 p-3 shadow-lg" style="background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%); border-top: 3px solid #6366f1; z-index: 1050; color: #fff;">
-        <div class="container d-flex flex-wrap align-items-center justify-content-between gap-3">
-            <div class="d-flex align-items-center gap-3">
-                <div class="rounded-circle d-flex align-items-center justify-content-center text-white" style="width: 44px; height: 44px; background: #4f46e5; flex-shrink: 0; box-shadow: 0 0 12px rgba(99,102,241,0.5);">
-                    <i class="fa-solid fa-cloud-arrow-down fa-lg"></i>
-                </div>
-                <div>
-                    <div class="d-flex align-items-center gap-2">
-                        <span class="badge bg-indigo text-white fw-bold px-2 py-1" style="background: #4f46e5;">{{ available_software_update.version }}</span>
-                        <strong class="text-white fs-6">{{ available_software_update.title }}</strong>
-                    </div>
-                    <div class="text-white-50 small mt-1">
-                        A new software update is available! Update smoothly without interrupting your active billing session.
-                    </div>
-                </div>
-            </div>
-            <div class="d-flex align-items-center gap-2">
-                <button type="button" class="btn btn-sm btn-outline-light px-3" data-bs-toggle="modal" data-bs-target="#updateNotesModal">
-                    <i class="fa-solid fa-list-check me-1"></i> Release Notes
-                </button>
-                <button type="button" class="btn btn-sm btn-danger px-3 d-flex align-items-center gap-1 shadow-sm fw-semibold" id="btnRejectUpdate" onclick="rejectSoftwareUpdateAjax()" title="Reject or postpone this update">
-                    <i class="fa-solid fa-xmark me-1"></i>
-                    <span>Reject (வேண்டாம்)</span>
-                </button>
-                <button type="button" class="btn btn-sm btn-primary-custom px-4 d-flex align-items-center gap-2 shadow fw-bold" id="btnApplyUpdate" onclick="applySoftwareUpdateAjax()">
-                    <i class="fa-solid fa-arrows-rotate"></i>
-                    <span>Update (புதுப்பிக்கவும்)</span>
-                </button>
-                <button type="button" class="btn btn-sm btn-link text-white-50 p-1 ms-1 text-decoration-none" onclick="rejectSoftwareUpdateAjax()" title="Dismiss update banner">
-                    <i class="fa-solid fa-xmark fs-5"></i>
-                </button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Release Notes Modal -->
-    <div class="modal fade" id="updateNotesModal" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content rounded-4 border-0 shadow">
-                <div class="modal-header bg-dark text-white rounded-top-4">
-                    <h5 class="modal-title fs-6 fw-bold">
-                        <i class="fa-solid fa-cloud-arrow-down text-warning me-2"></i> Update Details: {{ available_software_update.version }}
-                    </h5>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body p-4">
-                    <h6 class="fw-bold text-dark">{{ available_software_update.title }}</h6>
-                    <div class="p-3 bg-light rounded-3 border small text-secondary mt-2" style="white-space: pre-line; max-height: 250px; overflow-y: auto;">
-                        {{ available_software_update.release_notes|default:"Bug fixes, performance improvements, and enhanced billing features." }}
-                    </div>
-                    <div class="alert alert-info py-2 small mt-3 mb-0 d-flex align-items-center gap-2">
-                        <i class="fa-solid fa-circle-check text-success"></i>
-                        <span>Applying will register the update in background without clearing your billing screen.</span>
-                    </div>
-                </div>
-                <div class="modal-footer bg-light rounded-bottom-4 justify-content-between">
-                    <button type="button" class="btn btn-danger btn-sm px-3 fw-semibold" onclick="rejectSoftwareUpdateAjax()">
-                        <i class="fa-solid fa-xmark me-1"></i> Reject (வேண்டாம்)
-                    </button>
-                    <div class="d-flex gap-2">
-                        <button type="button" class="btn btn-secondary btn-sm px-3" data-bs-dismiss="modal">Later</button>
-                        <button type="button" class="btn btn-primary-custom btn-sm px-3 fw-bold shadow-sm" onclick="applySoftwareUpdateAjax()">
-                            <i class="fa-solid fa-arrows-rotate me-1"></i> Update (புதுப்பிக்கவும்)
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Client Software Update Modal (Accessible from Profile Dropdown & Profile Page) -->
-    <div class="modal fade text-start" id="clientSoftwareUpdateModal" tabindex="-1" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered">
-            <div class="modal-content rounded-4 border-0 shadow-lg">
-                <div class="modal-header bg-dark text-white rounded-top-4 py-3">
-                    <div class="d-flex align-items-center gap-2">
-                        <div class="rounded-circle bg-primary bg-opacity-25 p-2 d-flex align-items-center justify-content-center text-primary">
-                            <i class="fa-solid fa-arrows-rotate fs-5"></i>
-                        </div>
-                        <div>
-                            <h6 class="modal-title fw-bold mb-0 text-white">MathanHub Software Update (மென்பொருள் புதுப்பிப்பு)</h6>
-                            <small class="text-white-50">Cloud & POS Synchronized System Updates</small>
-                        </div>
-                    </div>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body p-4">
-                    <div class="d-flex align-items-center justify-content-between p-3 bg-light rounded-3 border mb-3">
-                        <div>
-                            <div class="small text-muted fw-semibold">Current Version:</div>
-                            <div class="fs-6 fw-bold text-dark font-monospace">{{ current_app_version|default:"v2.5.1" }}</div>
-                        </div>
-                        <div class="text-end">
-                            <div class="small text-muted fw-semibold">Cloud Release:</div>
-                            <span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1 font-monospace fw-bold">{{ latest_update_version|default:"v2.5.1" }}</span>
-                        </div>
-                    </div>
-
-                    <div class="mb-3">
-                        <h6 class="fw-bold small text-dark mb-2">
-                            <i class="fa-solid fa-sparkles text-warning me-1"></i> What's New & Release Highlights:
-                        </h6>
-                        <div class="p-3 bg-white rounded-3 border small text-secondary" style="line-height: 1.6; max-height: 220px; overflow-y: auto;">
-                            {{ latest_release_notes|linebreaksbr }}
-                        </div>
-                    </div>
-
-                    <div class="alert alert-info border-0 rounded-3 py-2 px-3 small d-flex align-items-center gap-2 mb-0">
-                        <i class="fa-solid fa-circle-info text-primary fs-5"></i>
-                        <span>You can choose to <strong>Update Now</strong> or <strong>Not Update (வேண்டாம்)</strong>. Active billing and terminal records are 100% preserved.</span>
-                    </div>
-                </div>
-                <div class="modal-footer bg-light rounded-bottom-4 justify-content-between">
-                    <!-- Not Update (Reject) Button -->
-                    <button type="button" class="btn btn-danger btn-sm px-3 fw-semibold shadow-sm d-flex align-items-center gap-1" id="btnModalRejectUpdate" onclick="rejectSoftwareUpdateAjax()">
-                        <i class="fa-solid fa-xmark"></i>
-                        <span>Not Update (வேண்டாம்)</span>
-                    </button>
-                    <div class="d-flex gap-2">
-                        <button type="button" class="btn btn-secondary btn-sm px-3" data-bs-dismiss="modal">Later (பிறகு)</button>
-                        <!-- Update Now Button -->
-                        <button type="button" class="btn btn-primary-custom btn-sm px-4 fw-bold shadow-sm d-flex align-items-center gap-1" id="btnModalApplyUpdate" onclick="applySoftwareUpdateAjax()">
-                            <i class="fa-solid fa-arrows-rotate"></i>
-                            <span>Update (புதுப்பிக்கவும்)</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <script>
     function togglePassVisibility(inputId, btn) {
         const input = document.getElementById(inputId);
@@ -659,127 +546,7 @@
             btn.innerHTML = '<i class="fa-solid fa-eye text-secondary"></i>';
         }
     }
-    function rejectSoftwareUpdateAjax() {
-        const btn1 = document.getElementById('btnRejectUpdate');
-        const btn2 = document.getElementById('btnModalRejectUpdate');
-        [btn1, btn2].forEach(b => {
-            if (b) {
-                b.disabled = true;
-                b.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Rejecting...';
-            }
-        });
-        fetch('{% url "billing:client_reject_software_update" %}?format=json', {
-            method: 'POST',
-            headers: {
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRFToken': '{{ csrf_token }}'
-            }
-        })
-        .then(res => res.json())
-        .then(data => {
-            const banner = document.getElementById('softwareUpdateBanner');
-            if (banner) {
-                banner.style.transition = 'opacity 0.4s ease, transform 0.4s ease';
-                banner.style.opacity = '0';
-                banner.style.transform = 'translateY(20px)';
-                setTimeout(() => banner.remove(), 400);
-            }
-            ['updateNotesModal', 'clientSoftwareUpdateModal'].forEach(id => {
-                const el = document.getElementById(id);
-                if (el) {
-                    const inst = bootstrap.Modal.getInstance(el);
-                    if (inst) inst.hide();
-                }
-            });
-
-            const msg = data.message || "Software update postponed. You can update later from Settings or Profile.";
-            const toast = document.createElement('div');
-            toast.className = 'position-fixed bottom-0 end-0 p-3';
-            toast.style.zIndex = '1100';
-            toast.innerHTML = `
-                <div class="toast show align-items-center text-white bg-dark border-0 shadow-lg rounded-3" role="alert">
-                    <div class="d-flex">
-                        <div class="toast-body small fw-semibold">
-                            <i class="fa-solid fa-circle-info text-warning me-2"></i> ${msg}
-                        </div>
-                        <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
-                    </div>
-                </div>`;
-            document.body.appendChild(toast);
-            setTimeout(() => toast.remove(), 4000);
-            [btn1, btn2].forEach(b => {
-                if (b) {
-                    b.disabled = false;
-                    b.innerHTML = '<i class="fa-solid fa-xmark me-1"></i> Not Update (வேண்டாம்)';
-                }
-            });
-        })
-        .catch(err => {
-            console.error(err);
-            const banner = document.getElementById('softwareUpdateBanner');
-            if (banner) banner.remove();
-        });
-    }
-
-    function applySoftwareUpdateAjax() {
-        const btn1 = document.getElementById('btnApplyUpdate');
-        const btn2 = document.getElementById('btnModalApplyUpdate');
-        [btn1, btn2].forEach(b => {
-            if (b) {
-                b.disabled = true;
-                b.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Updating...';
-            }
-        });
-        fetch('{% url "billing:client_apply_software_update" %}?format=json', {
-            method: 'POST',
-            headers: {
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRFToken': '{{ csrf_token }}'
-            }
-        })
-        .then(res => res.json())
-        .then(data => {
-            const banner = document.getElementById('softwareUpdateBanner');
-            if (banner) {
-                banner.style.transition = 'opacity 0.4s ease';
-                banner.style.opacity = '0';
-                banner.style.transform = 'translateY(20px)';
-                setTimeout(() => banner.remove(), 400);
-            }
-            ['updateNotesModal', 'clientSoftwareUpdateModal'].forEach(id => {
-                const el = document.getElementById(id);
-                if (el) {
-                    const inst = bootstrap.Modal.getInstance(el);
-                    if (inst) inst.hide();
-                }
-            });
-
-            const msg = data.message || "Software update applied successfully! Continuing billing uninterrupted.";
-            const toast = document.createElement('div');
-            toast.className = 'position-fixed bottom-0 end-0 p-3';
-            toast.style.zIndex = '1100';
-            toast.innerHTML = `
-                <div class="toast show align-items-center text-white bg-success border-0 shadow-lg rounded-3" role="alert">
-                    <div class="d-flex">
-                        <div class="toast-body fw-bold">
-                            <i class="fa-solid fa-check-circle me-2"></i> ${msg}
-                        </div>
-                        <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
-                    </div>
-                </div>`;
-            document.body.appendChild(toast);
-            setTimeout(() => toast.remove(), 5000);
-        })
-        .catch(err => {
-            console.error(err);
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<i class="fa-solid fa-arrows-rotate"></i> Update';
-            }
-        });
-    }
     </script>
-    {% endif %}
 
     <!-- Shared Global Add & Remove Category Modal -->
     {% include "billing/includes/category_modal.html" %}
@@ -885,112 +652,72 @@
         </div>
     </div>
 
-    <!-- ======================================================== -->
-    <!-- MODAL: CLOUD SYNC & DATABASE DIAGNOSTICS                   -->
-    <!-- ======================================================== -->
-    <div class="modal fade" id="syncStatusModal" tabindex="-1" aria-labelledby="syncStatusModalLabel" aria-hidden="true">
+    <!-- Private AIC Cloud Sync & Admin Config Modal -->
+    <div class="modal fade" id="syncStatusModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered modal-lg">
-            <div class="modal-content rounded-4 border-0 shadow">
-                <div class="modal-header border-0 pb-0">
-                    <div>
-                        <h5 class="modal-title fw-bold" id="syncStatusModalLabel">
-                            <i class="fa-solid fa-cloud-arrow-up text-primary me-2"></i> Cloud Sync & Database Status (தரவுத்தள ஒத்திசைவு)
-                        </h5>
-                        <p class="text-secondary small mb-0">
-                            Real-time synchronization between this terminal and the cloud server.
+            <div class="modal-content border-0 shadow-lg rounded-4">
+                <div class="modal-header bg-dark text-white rounded-top-4 border-0">
+                    <h5 class="modal-title fw-bold d-flex align-items-center gap-2">
+                        <i class="fa-solid fa-cloud-arrow-up text-info"></i> Private AIC Cloud Auto-Sync
+                    </h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div class="row g-3 mb-3">
+                        <div class="col-md-4">
+                            <div class="p-3 rounded-3 bg-light border h-100">
+                                <div class="text-muted small">Connection Status</div>
+                                <div class="fw-bold fs-6 mt-1" id="modalSyncStatusText">Checking...</div>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="p-3 rounded-3 bg-light border h-100">
+                                <div class="text-muted small">Last Synced</div>
+                                <div class="fw-bold fs-6 mt-1" id="modalSyncTimeText">—</div>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="p-3 rounded-3 bg-light border h-100">
+                                <div class="text-muted small">Pending Offline Queue</div>
+                                <div class="fw-bold fs-6 mt-1" id="modalSyncPendingText">0 bills</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="modalSyncAlert" class="alert d-none py-2 small mb-3"></div>
+
+                    <div class="p-3 rounded-4 border bg-light-subtle">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <h6 class="fw-bold mb-0"><i class="fa-solid fa-shield-halved text-primary me-1"></i> Admin Cloud Configuration</h6>
+                            <button type="button" class="btn btn-sm btn-primary" onclick="triggerCloudSyncNow()">
+                                <i class="fa-solid fa-rotate me-1"></i> Sync Now
+                            </button>
+                        </div>
+                        <p class="text-muted small mb-3">
+                            Only an <strong>Administrator</strong> may configure or change the Private AIC Cloud URL on a client device.
                         </p>
-                    </div>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body pt-3">
-                    <!-- Status Cards Row -->
-                    <div class="row g-2 mb-3">
-                        <div class="col-sm-4">
-                            <div class="card border-0 bg-light rounded-3 p-2.5 h-100">
-                                <span class="text-muted small fw-semibold">Connection</span>
-                                <div class="d-flex align-items-center gap-1.5 mt-1">
-                                    <span class="rounded-circle d-inline-block" id="modalConnDot" style="width: 10px; height: 10px; background-color: #10b981;"></span>
-                                    <span class="fw-bold text-dark small" id="modalConnText">Online • Connected</span>
-                                </div>
+                        <div class="row g-2">
+                            <div class="col-12">
+                                <label class="form-label small fw-semibold mb-1">Private AIC Cloud URL</label>
+                                <input type="url" id="modalCloudServerUrl" class="form-control form-control-sm" placeholder="https://aic.yourprivatecompany.com">
+                            </div>
+                            {% if not is_admin_user %}
+                            <div class="col-md-6">
+                                <label class="form-label small fw-semibold mb-1">Admin Username (Required)</label>
+                                <input type="text" id="modalCloudAdminUser" class="form-control form-control-sm" placeholder="Administrator username">
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label small fw-semibold mb-1">Admin Password (Required)</label>
+                                <input type="password" id="modalCloudAdminPass" class="form-control form-control-sm" placeholder="Administrator password">
+                            </div>
+                            {% endif %}
+                            <div class="col-12 d-flex justify-content-end gap-2 mt-2">
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="testCloudUrlModal()">Test Connection</button>
+                                <button type="button" class="btn btn-sm btn-dark fw-semibold" onclick="saveCloudServerFromModal()">
+                                    <i class="fa-solid fa-floppy-disk me-1"></i> Authorize &amp; Save Cloud URL
+                                </button>
                             </div>
                         </div>
-                        <div class="col-sm-4">
-                            <div class="card border-0 bg-light rounded-3 p-2.5 h-100">
-                                <span class="text-muted small fw-semibold">Sync Status</span>
-                                <div class="mt-1">
-                                    <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-2.5 py-1 fw-bold small" id="modalSyncBadge">
-                                        All Data Synced
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="col-sm-4">
-                            <div class="card border-0 bg-light rounded-3 p-2.5 h-100">
-                                <span class="text-muted small fw-semibold">Last Synced</span>
-                                <div class="fw-bold text-dark small mt-1" id="modalLastSyncTime">--:--:--</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Cloud Server URL -->
-                    <div class="small text-secondary mb-3 d-flex align-items-center gap-1">
-                        <i class="fa-solid fa-server text-muted"></i>
-                        <span>Server: <strong id="modalServerUrl" class="text-dark">https://billing-software-production-d0f2.up.railway.app</strong></span>
-                    </div>
-
-                    <!-- Sync Error Alert Box (Dynamic) -->
-                    <div id="modalSyncErrorBox" class="alert alert-danger d-none rounded-3 py-2 px-3 mb-3 border-danger-subtle bg-danger-subtle text-danger">
-                        <div class="d-flex align-items-start gap-2">
-                            <i class="fa-solid fa-triangle-exclamation mt-0.5"></i>
-                            <div>
-                                <strong class="d-block">Sync Issue / Error Details:</strong>
-                                <span class="small font-monospace text-break" id="modalSyncErrorMsg">None</span>
-                                <div class="small text-muted mt-1">
-                                    Tip: Check your internet connection or click "Sync Now" below to retry.
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Pending Items Section (Dynamic) -->
-                    <div id="modalPendingSection" class="d-none">
-                        <div class="d-flex align-items-center justify-content-between mb-2">
-                            <h6 class="fw-bold text-dark mb-0 small">
-                                <i class="fa-solid fa-clock-rotate-left text-warning me-1"></i> Pending Invoices Awaiting Cloud Sync (<span id="modalPendingCountText">0</span>)
-                            </h6>
-                            <span class="badge bg-warning text-dark small">Pending Push</span>
-                        </div>
-                        <div class="table-responsive rounded-3 border bg-white mb-3" style="max-height: 200px; overflow-y: auto;">
-                            <table class="table table-sm table-hover align-middle mb-0" style="font-size: 12px;">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>Invoice #</th>
-                                        <th>Customer</th>
-                                        <th>Total (₹)</th>
-                                        <th>Created Date</th>
-                                        <th>Client</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="modalPendingTableBody">
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <!-- All Synced Banner (Dynamic) -->
-                    <div id="modalAllSyncedBox" class="alert alert-success rounded-3 py-2 px-3 mb-0 border-success-subtle bg-success-subtle text-success d-flex align-items-center gap-2">
-                        <i class="fa-solid fa-circle-check"></i>
-                        <span class="small">All invoices, products, and customer records on this device are 100% synchronized with the cloud database.</span>
-                    </div>
-                </div>
-                <div class="modal-footer border-0 pt-0 d-flex justify-content-between">
-                    <span class="text-muted small" id="modalSyncNoticeText">Auto-sync runs continuously in the background.</span>
-                    <div class="d-flex gap-2">
-                        <button type="button" class="btn btn-secondary btn-sm px-3 rounded-2" data-bs-dismiss="modal">Close</button>
-                        <button type="button" class="btn btn-primary btn-sm px-3 rounded-2 d-inline-flex align-items-center gap-1.5 shadow-sm fw-semibold" id="modalSyncNowBtn" onclick="triggerImmediateSyncFromModal()">
-                            <i class="fa-solid fa-arrows-rotate" id="modalSyncNowIcon"></i>
-                            <span id="modalSyncNowText">Sync Now</span>
-                        </button>
                     </div>
                 </div>
             </div>
@@ -1003,10 +730,12 @@
             <i class="fa-solid fa-chart-pie"></i>
             <span>Overview</span>
         </a>
+        {% if not is_admin_user %}
         <a href="{% url 'billing:billing_page' %}{{ sec_param }}" class="{% if request.resolver_match.url_name == 'billing_page' %}active{% endif %}">
             <i class="fa-solid fa-bolt text-warning" style="font-size: 1.3rem;"></i>
             <span>Bill</span>
         </a>
+        {% endif %}
         <a href="{% url 'billing:reports_dashboard' %}{{ sec_param }}" class="{% if request.resolver_match.url_name == 'reports_dashboard' %}active{% endif %}">
             <i class="fa-solid fa-chart-line"></i>
             <span>Reports</span>
@@ -1061,251 +790,7 @@
         {% include "billing/delete_modal.html" %}
     {% endif %}
 
-    <!-- Real-Time Auto-Sync & Network Reconnection Monitor -->
     <script>
-        function updateSyncBadge(status) {
-            const icon = document.getElementById("syncStatusIcon");
-            const text = document.getElementById("syncStatusText");
-            const btn = document.getElementById("globalSyncBtn");
-            const badge = document.getElementById("unsyncedCountBadge");
-            const spinner = document.getElementById("syncSpinner");
-
-            if (!btn || !text || !icon) return;
-
-            // 1. Update Navbar Badge
-            if (status.is_syncing) {
-                if (spinner) spinner.classList.remove("d-none");
-                icon.className = "fa-solid fa-arrows-rotate fa-spin text-primary";
-                text.innerText = "Syncing...";
-                btn.className = "btn btn-sm rounded-pill px-2 py-1 border border-primary-subtle bg-primary-subtle text-primary d-inline-flex align-items-center gap-1 shadow-sm";
-            } else {
-                if (spinner) spinner.classList.add("d-none");
-                if (status.last_error) {
-                    icon.className = "fa-solid fa-triangle-exclamation text-danger";
-                    text.innerText = "Sync Alert";
-                    btn.className = "btn btn-sm rounded-pill px-2 py-1 border border-danger-subtle bg-danger-subtle text-danger d-inline-flex align-items-center gap-1 shadow-sm";
-                    if (badge) {
-                        badge.classList.remove("d-none");
-                        badge.innerText = status.pending_count > 0 ? `${status.pending_count} pending` : "Check error";
-                    }
-                } else if (status.is_online) {
-                    if (status.pending_count > 0) {
-                        icon.className = "fa-solid fa-arrows-rotate text-warning";
-                        text.innerText = "Pending Sync";
-                        btn.className = "btn btn-sm rounded-pill px-2 py-1 border border-warning-subtle bg-warning-subtle text-dark d-inline-flex align-items-center gap-1 shadow-sm";
-                        if (badge) {
-                            badge.classList.remove("d-none");
-                            badge.innerText = `${status.pending_count} pending`;
-                        }
-                    } else {
-                        icon.className = "fa-solid fa-cloud-check text-success";
-                        text.innerText = status.is_desktop ? "Online • Synced" : "Connected";
-                        btn.className = "btn btn-sm rounded-pill px-2 py-1 border border-success-subtle bg-success-subtle text-success d-inline-flex align-items-center gap-1 shadow-sm";
-                        if (badge) {
-                            badge.classList.add("d-none");
-                        }
-                    }
-                } else {
-                    icon.className = "fa-solid fa-cloud-slash text-danger";
-                    text.innerText = "Offline Mode";
-                    btn.className = "btn btn-sm rounded-pill px-2 py-1 border border-danger-subtle bg-danger-subtle text-danger d-inline-flex align-items-center gap-1 shadow-sm";
-                    if (badge) {
-                        if (status.pending_count > 0) {
-                            badge.classList.remove("d-none");
-                            badge.innerText = `${status.pending_count} offline`;
-                        } else {
-                            badge.classList.add("d-none");
-                        }
-                    }
-                }
-            }
-
-            // 2. Populate Modal Elements (Sync Status & Diagnostics Modal)
-            const mDot = document.getElementById("modalConnDot");
-            const mConnText = document.getElementById("modalConnText");
-            const mBadge = document.getElementById("modalSyncBadge");
-            const mTime = document.getElementById("modalLastSyncTime");
-            const mServer = document.getElementById("modalServerUrl");
-            const mErrorBox = document.getElementById("modalSyncErrorBox");
-            const mErrorMsg = document.getElementById("modalSyncErrorMsg");
-            const mPendingSec = document.getElementById("modalPendingSection");
-            const mPendingCount = document.getElementById("modalPendingCountText");
-            const mPendingBody = document.getElementById("modalPendingTableBody");
-            const mAllSynced = document.getElementById("modalAllSyncedBox");
-
-            if (mDot && mConnText) {
-                mDot.style.backgroundColor = status.is_online ? "#10b981" : "#ef4444";
-                mConnText.innerText = status.is_online ? "Online • Connected" : "Offline Mode";
-            }
-            if (mServer && status.server_url) {
-                mServer.innerText = status.server_url;
-            }
-            if (mTime) {
-                mTime.innerText = status.last_sync_time ? `${status.last_sync_time}` : (status.is_desktop ? "Not yet synced" : "Live Cloud");
-            }
-            if (mBadge) {
-                if (status.is_syncing) {
-                    mBadge.className = "badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill px-2.5 py-1 fw-bold small";
-                    mBadge.innerText = "Syncing in progress...";
-                } else if (status.last_error) {
-                    mBadge.className = "badge bg-danger-subtle text-danger border border-danger-subtle rounded-pill px-2.5 py-1 fw-bold small";
-                    mBadge.innerText = "Sync Issue Detected";
-                } else if (status.pending_count > 0) {
-                    mBadge.className = "badge bg-warning text-dark border border-warning rounded-pill px-2.5 py-1 fw-bold small";
-                    mBadge.innerText = `${status.pending_count} Item(s) Pending`;
-                } else {
-                    mBadge.className = "badge bg-success-subtle text-success border border-success-subtle rounded-pill px-2.5 py-1 fw-bold small";
-                    mBadge.innerText = "All Data Synced";
-                }
-            }
-
-            if (mErrorBox && mErrorMsg) {
-                if (status.last_error) {
-                    mErrorBox.classList.remove("d-none");
-                    mErrorMsg.innerText = status.last_error;
-                } else {
-                    mErrorBox.classList.add("d-none");
-                }
-            }
-
-            if (mPendingSec && mPendingBody && mAllSynced) {
-                if (status.pending_count > 0) {
-                    mPendingSec.classList.remove("d-none");
-                    mAllSynced.classList.add("d-none");
-                    if (mPendingCount) mPendingCount.innerText = status.pending_count;
-
-                    if (status.pending_invoices && status.pending_invoices.length > 0) {
-                        mPendingBody.innerHTML = status.pending_invoices.map(inv => `
-                            <tr>
-                                <td class="fw-bold font-monospace text-primary">${inv.invoice_number}</td>
-                                <td>${inv.customer_name || 'Cash Customer'}</td>
-                                <td class="fw-bold">₹${parseFloat(inv.grand_total).toFixed(2)}</td>
-                                <td class="text-secondary">${inv.created_at || ''}</td>
-                                <td><span class="badge bg-light text-dark border">${inv.client || 'Main'}</span></td>
-                            </tr>
-                        `).join('');
-                    } else {
-                        mPendingBody.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-2">${status.pending_count} record(s) queued for sync</td></tr>`;
-                    }
-                } else {
-                    mPendingSec.classList.add("d-none");
-                    mAllSynced.classList.remove("d-none");
-                }
-            }
-
-            // Real-Time Client/Admin Devices Quota
-            if (status.active_devices_count !== undefined && status.max_allowed_devices !== undefined) {
-                const devBadge = document.getElementById("clientDeviceBadge");
-                const rolePrefix = status.is_admin ? "Admin" : "Client";
-                if (devBadge) {
-                    devBadge.innerText = `${rolePrefix} (${status.active_devices_count}/${status.max_allowed_devices})`;
-                }
-                const devDropdown = document.getElementById("clientDeviceDropdownText");
-                if (devDropdown) {
-                    const icon = status.is_admin ? '<i class="fa-solid fa-shield-halved text-primary me-1"></i><strong>Admin:</strong>' : '<i class="fa-solid fa-users text-success me-1"></i><strong>Client:</strong>';
-                    devDropdown.innerHTML = `
-                        <button type="button" class="btn btn-outline-success btn-sm w-100 text-start d-flex align-items-center justify-content-between py-1.5 px-2 rounded-2 shadow-sm bg-success-subtle border-success-subtle text-dark" data-bs-toggle="modal" data-bs-target="#activeDevicesModal" title="Click to view connected devices and logout other systems">
-                            <span class="small fw-semibold">
-                                ${icon} ${status.active_devices_count}/${status.max_allowed_devices} Active Devices
-                            </span>
-                            <span class="badge bg-success text-white rounded-pill px-2 py-0.5" style="font-size: 10px;">
-                                Manage <i class="fa-solid fa-chevron-right ms-0.5"></i>
-                            </span>
-                        </button>`;
-                }
-                const profileDevBadge = document.getElementById("clientProfileDevicesBadge");
-                if (profileDevBadge) {
-                    profileDevBadge.innerHTML = `<i class="fa-solid fa-mobile-screen me-1"></i> ${status.active_devices_count}/${status.max_allowed_devices} Devices Active`;
-                }
-            }
-        }
-
-        function checkSyncStatus() {
-            fetch("/api/sync/status/", { headers: { "X-Requested-With": "XMLHttpRequest" } })
-                .then(res => res.json())
-                .then(data => {
-                    updateSyncBadge(data);
-                })
-                .catch(() => {
-                    updateSyncBadge({ is_online: navigator.onLine, is_desktop: true, pending_count: 0 });
-                });
-        }
-
-        function openSyncModalAndRefresh() {
-            checkSyncStatus();
-        }
-
-        function triggerImmediateSyncFromModal() {
-            const icon = document.getElementById("modalSyncNowIcon");
-            const text = document.getElementById("modalSyncNowText");
-            const btn = document.getElementById("modalSyncNowBtn");
-            const notice = document.getElementById("modalSyncNoticeText");
-
-            if (icon) icon.className = "fa-solid fa-arrows-rotate fa-spin";
-            if (text) text.innerText = "Syncing...";
-            if (btn) btn.disabled = true;
-            if (notice) notice.innerText = "Synchronizing records with cloud server now...";
-
-            function getCookie(name) {
-                let cookieValue = null;
-                if (document.cookie && document.cookie !== '') {
-                    const cookies = document.cookie.split(';');
-                    for (let i = 0; i < cookies.length; i++) {
-                        const cookie = cookies[i].trim();
-                        if (cookie.substring(0, name.length + 1) === (name + '=')) {
-                            cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
-                            break;
-                        }
-                    }
-                }
-                return cookieValue;
-            }
-
-            fetch("/api/sync/trigger/", {
-                method: "POST",
-                headers: {
-                    "X-Requested-With": "XMLHttpRequest",
-                    "X-CSRFToken": getCookie("csrftoken") || ""
-                }
-            })
-            .then(res => res.json())
-            .then(data => {
-                if (data.sync_data) {
-                    updateSyncBadge(data.sync_data);
-                } else {
-                    checkSyncStatus();
-                }
-                if (notice) {
-                    notice.innerText = data.status === "success" ? "Sync completed successfully!" : (data.message || "Sync completed with notices.");
-                }
-            })
-            .catch(err => {
-                checkSyncStatus();
-                if (notice) notice.innerText = "Sync error: Unable to contact local or cloud server.";
-            })
-            .finally(() => {
-                if (icon) icon.className = "fa-solid fa-arrows-rotate";
-                if (text) text.innerText = "Sync Now";
-                if (btn) btn.disabled = false;
-            });
-        }
-
-        function triggerImmediateSync(e) {
-            if (e) e.preventDefault();
-            triggerImmediateSyncFromModal();
-        }
-
-        // When device reconnects to network: Automatically trigger database sync immediately!
-        window.addEventListener("online", function() {
-            console.log("[Auto-Sync] Network connection detected! Automatically syncing database...");
-            triggerImmediateSync();
-        });
-
-        window.addEventListener("offline", function() {
-            console.log("[Auto-Sync] Network offline. Operating in local mode.");
-            updateSyncBadge({ is_online: false, is_desktop: true, pending_count: 0 });
-        });
-
         document.addEventListener("DOMContentLoaded", function() {
             // Dynamic link rotation on every page load/refresh (Login page remains fixed at /login/)
             try {
@@ -1316,9 +801,6 @@
                     window.history.replaceState({ sec: randSec }, '', currentUrl.toString());
                 }
             } catch(e) {}
-
-            checkSyncStatus();
-            setInterval(checkSyncStatus, 10000);
         });
 
         function logoutSingleDevice(sessionId, deviceName) {
@@ -1396,6 +878,113 @@
             const cookie = document.cookie.split("; ").find(r => r.startsWith("csrftoken="));
             return cookie ? cookie.split("=")[1] : "";
         }
+
+        function refreshCloudSyncStatus() {
+            const badge = document.getElementById("navCloudSyncBadge");
+            if (!badge) return;
+            fetch("/api/sync/status/")
+                .then(r => r.json())
+                .then(d => {
+                    const icon = document.getElementById("navCloudSyncIcon");
+                    const label = document.getElementById("navCloudSyncLabel");
+                    const stText = document.getElementById("modalSyncStatusText");
+                    const tmText = document.getElementById("modalSyncTimeText");
+                    const pnText = document.getElementById("modalSyncPendingText");
+                    const urlInput = document.getElementById("modalCloudServerUrl");
+
+                    if (urlInput && !urlInput.value && d.server_url) {
+                        urlInput.value = d.server_url;
+                    }
+                    if (tmText) tmText.textContent = d.last_sync_time || "—";
+                    if (pnText) pnText.textContent = `${d.pending_count || 0} bills`;
+
+                    if (!d.server_url) {
+                        if (icon) icon.className = "fa-solid fa-cloud text-secondary";
+                        if (label) label.textContent = "Local / Unlinked";
+                        if (stText) stText.innerHTML = '<span class="text-secondary">Not Configured (Local Mode)</span>';
+                    } else if (d.is_online) {
+                        if (icon) icon.className = "fa-solid fa-cloud-check text-success";
+                        if (label) label.textContent = "AIC Synced";
+                        if (stText) stText.innerHTML = '<span class="text-success">Online &amp; Synced</span>';
+                    } else {
+                        if (icon) icon.className = "fa-solid fa-cloud-exclamation text-warning";
+                        if (label) label.textContent = d.pending_count ? `Offline (${d.pending_count})` : "Cloud Offline";
+                        if (stText) stText.innerHTML = `<span class="text-warning">${d.last_sync_status || "Offline"}</span>`;
+                    }
+                })
+                .catch(() => {});
+        }
+
+        function triggerCloudSyncNow() {
+            const alertBox = document.getElementById("modalSyncAlert");
+            fetch("/api/sync/trigger/", {
+                method: "POST",
+                headers: { "X-CSRFToken": getCsrfTokenSafe(), "X-Requested-With": "XMLHttpRequest" }
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (alertBox) {
+                    alertBox.className = d.status === "triggered" ? "alert alert-success py-2 small mb-3" : "alert alert-warning py-2 small mb-3";
+                    alertBox.textContent = d.message || "Sync triggered.";
+                    alertBox.classList.remove("d-none");
+                }
+                setTimeout(refreshCloudSyncStatus, 1200);
+            })
+            .catch(() => {});
+        }
+
+        function testCloudUrlModal() {
+            const alertBox = document.getElementById("modalSyncAlert");
+            const url = (document.getElementById("modalCloudServerUrl")?.value || "").trim().replace(/\/+$/, "");
+            if (!url) return;
+            fetch(`${url}/api/health/`)
+                .then(r => {
+                    alertBox.className = r.ok ? "alert alert-success py-2 small mb-3" : "alert alert-warning py-2 small mb-3";
+                    alertBox.textContent = r.ok ? `Connected to ${url} successfully!` : `Server responded with HTTP ${r.status}.`;
+                    alertBox.classList.remove("d-none");
+                })
+                .catch(() => {
+                    alertBox.className = "alert alert-danger py-2 small mb-3";
+                    alertBox.textContent = `Cannot reach ${url}. Verify server is running and accessible.`;
+                    alertBox.classList.remove("d-none");
+                });
+        }
+
+        function saveCloudServerFromModal() {
+            const alertBox = document.getElementById("modalSyncAlert");
+            const url = (document.getElementById("modalCloudServerUrl")?.value || "").trim().replace(/\/+$/, "");
+            const adminUser = (document.getElementById("modalCloudAdminUser")?.value || "").trim();
+            const adminPass = document.getElementById("modalCloudAdminPass")?.value || "";
+            fetch("/api/sync/server/", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRFToken": getCsrfTokenSafe(),
+                    "X-Requested-With": "XMLHttpRequest"
+                },
+                body: JSON.stringify({
+                    server_url: url,
+                    enable_cloud_sync: true,
+                    admin_username: adminUser,
+                    admin_password: adminPass
+                })
+            })
+            .then(async r => ({ ok: r.ok, data: await r.json() }))
+            .then(({ ok, data }) => {
+                if (alertBox) {
+                    alertBox.className = ok ? "alert alert-success py-2 small mb-3" : "alert alert-danger py-2 small mb-3";
+                    alertBox.textContent = data.message || (ok ? "Saved!" : "Authorization failed.");
+                    alertBox.classList.remove("d-none");
+                }
+                if (ok) refreshCloudSyncStatus();
+            })
+            .catch(() => {});
+        }
+
+        document.addEventListener("DOMContentLoaded", function() {
+            refreshCloudSyncStatus();
+            setInterval(refreshCloudSyncStatus, 10000);
+        });
     </script>
 
     {% block extra_js %}{% endblock %}

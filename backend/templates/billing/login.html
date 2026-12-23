@@ -192,86 +192,85 @@
             </div>
         {% endif %}
 
-        {% if available_software_update %}
-        <!-- Application Software Update Notification on Login Page -->
-        <div id="loginUpdateCard" class="update-notification-card">
-            <div class="p-3">
-                <div class="d-flex align-items-center justify-content-between mb-2 pb-2 border-bottom border-primary-subtle">
-                    <div class="d-flex align-items-center gap-2">
-                        <div class="rounded-circle d-flex align-items-center justify-content-center text-white bg-primary shadow-sm" style="width: 32px; height: 32px; font-size: 13px; flex-shrink: 0;">
-                            <i class="fa-solid fa-cloud-arrow-down"></i>
-                        </div>
-                        <span class="badge bg-primary fw-bold text-uppercase px-2 py-1" style="font-size: 11px; letter-spacing: 0.5px;">{{ available_software_update.version }}</span>
-                    </div>
-                    <span class="badge bg-success-subtle text-success border border-success-subtle fw-semibold px-2 py-1" style="font-size: 11px;">
-                        <i class="fa-solid fa-sparkles me-1"></i> New Update Available
-                    </span>
-                </div>
-
-                <h6 class="fw-bold text-dark mb-1 text-break" style="font-size: 13.5px; line-height: 1.35;">
-                    {{ available_software_update.title|default:"Software Update Available" }}
-                </h6>
-                <p class="text-secondary small mb-3 text-break" style="font-size: 12px; line-height: 1.45;">
-                    {{ available_software_update.release_notes|default:"A new software update is available with latest features, performance improvements, and security enhancements." }}
-                </p>
-
-                <!-- Action buttons: 2 equal-width columns, fully responsive, zero clipping -->
-                <div class="row g-2 pt-1">
-                    <div class="col-6">
-                        <button type="button" class="btn btn-primary fw-bold w-100 py-2 d-flex align-items-center justify-content-center gap-1 shadow-sm rounded-3" style="font-size: 12px;" id="btnLoginUpdate" onclick="applyLoginSoftwareUpdate()">
-                            <i class="fa-solid fa-arrows-rotate"></i> <span>Update (புதுப்பி)</span>
-                        </button>
-                    </div>
-                    <div class="col-6">
-                        <button type="button" class="btn btn-outline-danger fw-semibold w-100 py-2 d-flex align-items-center justify-content-center gap-1 rounded-3" style="font-size: 12px;" id="btnLoginReject" onclick="rejectLoginSoftwareUpdate()">
-                            <i class="fa-solid fa-xmark"></i> <span>Reject (வேண்டாம்)</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-        {% endif %}
-
         <form method="post" action="{% url 'billing:login' %}">
             {% csrf_token %}
 
             {% if otp_required %}
-                <!-- 6-DIGIT ADMIN VERIFICATION OTP REQUIRED FOR NEW SYSTEM -->
+                <!-- 6-DIGIT EMAIL OTP VERIFICATION REQUIRED FOR NEW DEVICE -->
                 <div class="text-center mb-4 p-3 bg-warning-subtle rounded-4 border border-warning">
                     <div class="badge bg-warning text-dark border px-3 py-1 mb-2 fw-bold">
-                        <i class="fa-solid fa-shield-halved me-1"></i> New System Verification
+                        <i class="fa-solid fa-shield-halved me-1"></i> New Device Authorization
                     </div>
-                    <div class="d-flex align-items-center justify-content-center gap-2">
+                    <div class="d-flex align-items-center justify-content-center gap-2 mb-2">
                         <div class="rounded-circle bg-warning text-dark d-flex align-items-center justify-content-center fw-bold shadow-sm" style="width: 44px; height: 44px; font-size: 1.2rem;">
-                            <i class="fa-solid fa-key"></i>
+                            <i class="fa-solid fa-envelope-circle-check"></i>
                         </div>
                         <div class="text-start">
                             <h6 class="fw-bold mb-0 text-dark">{{ username }}</h6>
-                            <small class="text-secondary">Admin WhatsApp OTP Verification</small>
+                            <small class="text-secondary"><i class="fa-solid fa-envelope me-1 text-primary"></i>mathan9361m@gmail.com</small>
                         </div>
+                    </div>
+                    <div class="small text-danger fw-bold mt-1">
+                        <i class="fa-regular fa-clock me-1"></i> Expires in: <span id="otpCountdown">05:00</span>
                     </div>
                 </div>
 
                 <input type="hidden" name="username" value="{{ username }}">
                 <input type="hidden" name="password" value="{{ password }}">
+                <input type="hidden" name="device_id" value="{{ device_id }}">
 
-                <div class="mb-4">
-                    <label class="form-label-custom text-center">Admin 6-Digit OTP (நிர்வாகி OTP குறியீடு)</label>
-                    <div class="custom-input-group mb-3">
+                <div class="mb-3">
+                    <label class="form-label-custom text-center">Enter 6-Digit OTP (OTP குறியீடு உள்ளிடவும்)</label>
+                    <div class="custom-input-group mb-2">
                         <span class="input-icon-box text-warning"><i class="fa-solid fa-key"></i></span>
-                        <input type="text" name="admin_otp" id="loginAdminOtp" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" class="form-control text-center fw-bold fs-4" required autofocus style="letter-spacing: 8px;">
+                        <input type="text" name="admin_otp" id="loginAdminOtp" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" class="form-control text-center fw-bold fs-4" required autofocus style="letter-spacing: 8px;" placeholder="······">
                     </div>
+                    <small class="text-muted d-block text-center" style="font-size: 12px;">OTP was sent directly to <strong>mathan9361m@gmail.com</strong></small>
                 </div>
 
-                <button type="submit" class="btn btn-warning text-dark fw-bold w-100 py-2.5 shadow-sm rounded-3">
-                    <i class="fa-solid fa-circle-check me-2"></i> Verify & Activate Device
+                <button type="submit" class="btn btn-warning text-dark fw-bold w-100 py-2.5 shadow-sm rounded-3 mb-2">
+                    <i class="fa-solid fa-circle-check me-2"></i> Verify & Authorize Device
                 </button>
+            </form>
 
-                <div class="text-center mt-3">
-                    <a href="{% url 'billing:login' %}" class="text-muted small text-decoration-none">
-                        <i class="fa-solid fa-arrow-left me-1"></i> Back to Login
-                    </a>
-                </div>
+            <!-- Resend OTP Form -->
+            <form method="post" action="{% url 'billing:resend_device_otp' %}" class="d-inline w-100">
+                {% csrf_token %}
+                <input type="hidden" name="username" value="{{ username }}">
+                <input type="hidden" name="device_id" value="{{ device_id }}">
+                <button type="submit" id="resendOtpBtn" class="btn btn-sm btn-outline-secondary w-100 py-2 rounded-3">
+                    <i class="fa-solid fa-rotate-right me-1"></i> Resend OTP to mathan9361m@gmail.com
+                </button>
+            </form>
+
+            <script>
+                // 5-Minute OTP Countdown Timer
+                (function() {
+                    var timeLeft = 300;
+                    var timerDisplay = document.getElementById('otpCountdown');
+                    var countdownInterval = setInterval(function() {
+                        if (timeLeft <= 0) {
+                            clearInterval(countdownInterval);
+                            if (timerDisplay) {
+                                timerDisplay.innerHTML = "<span class='text-danger'>EXPIRED</span>";
+                            }
+                        } else {
+                            var mins = Math.floor(timeLeft / 60);
+                            var secs = timeLeft % 60;
+                            if (timerDisplay) {
+                                timerDisplay.textContent = (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
+                            }
+                            timeLeft--;
+                        }
+                    }, 1000);
+                })();
+            </script>
+
+            <div class="text-center mt-3">
+                <a href="{% url 'billing:login' %}" class="text-muted small text-decoration-none">
+                    <i class="fa-solid fa-arrow-left me-1"></i> Back to Login
+                </a>
+            </div>
 
             {% elif is_desktop_app and remembered_username %}
                 <!-- DESKTOP APP: REMEMBERED USER (PASSWORD ONLY ENTRY) -->
@@ -348,6 +347,31 @@
             <p class="text-muted small mt-2 mb-0" style="font-size: 11px;">
                 Authorized personnel access only. Unapproved devices are strictly blocked.
             </p>
+            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 mt-2 fw-semibold" data-bs-toggle="collapse" data-bs-target="#loginCloudSetupPanel">
+                <i class="fa-solid fa-cloud-arrow-up me-1"></i> Admin Cloud Setup (AIC Cloud URL)
+            </button>
+            <div class="collapse mt-3 text-start" id="loginCloudSetupPanel">
+                <div class="p-3 rounded-3 bg-light border">
+                    <div class="small fw-bold text-primary mb-1"><i class="fa-solid fa-shield-halved me-1"></i> Connect Client Device to Private AIC Cloud</div>
+                    <p class="text-muted mb-2" style="font-size: 11px;">Administrator login is required to configure the AIC Cloud URL on this device.</p>
+                    <div id="loginCloudAlert" class="alert d-none py-1 px-2 small mb-2"></div>
+                    <div class="mb-2">
+                        <input type="url" id="loginCloudUrl" class="form-control form-control-sm" placeholder="https://aic.yourserver.com">
+                    </div>
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <input type="text" id="loginCloudAdminUser" class="form-control form-control-sm" placeholder="Admin Username">
+                        </div>
+                        <div class="col-6">
+                            <input type="password" id="loginCloudAdminPass" class="form-control form-control-sm" placeholder="Admin Password">
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" onclick="testLoginCloudUrl()">Test Link</button>
+                        <button type="button" class="btn btn-sm btn-primary flex-fill fw-semibold" onclick="saveLoginCloudConfig()">Save Cloud URL</button>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 </div>
@@ -360,64 +384,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script>
-    function rejectLoginSoftwareUpdate() {
-        const card = document.getElementById('loginUpdateCard');
-        const btn = document.getElementById('btnLoginReject');
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Rejecting...';
-        }
-        fetch('{% url "billing:client_reject_software_update" %}?format=json', {
-            method: 'POST',
-            headers: {
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRFToken': '{{ csrf_token }}'
-            }
-        })
-        .then(res => res.json())
-        .then(() => {
-            if (card) {
-                card.style.transition = 'opacity 0.3s ease, transform 0.3s ease';
-                card.style.opacity = '0';
-                card.style.transform = 'translateY(-10px)';
-                setTimeout(() => card.remove(), 300);
-            }
-        })
-        .catch(() => {
-            if (card) card.remove();
-        });
-    }
-
-    function applyLoginSoftwareUpdate() {
-        const btn = document.getElementById('btnLoginUpdate');
-        if (btn) {
-            btn.disabled = true;
-            btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Updating...';
-        }
-        fetch('{% url "billing:client_apply_software_update" %}?format=json', {
-            method: 'POST',
-            headers: {
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-CSRFToken': '{{ csrf_token }}'
-            }
-        })
-        .then(res => res.json())
-        .then(data => {
-            const card = document.getElementById('loginUpdateCard');
-            if (card) {
-                card.innerHTML = `
-                    <div class="p-3 text-center bg-success-subtle text-success rounded-4">
-                        <i class="fa-solid fa-circle-check fa-2x mb-2"></i>
-                        <h6 class="fw-bold mb-1">${data.message || 'Update initiated successfully!'}</h6>
-                        <small class="text-secondary">${data.is_desktop ? 'Desktop POS will restart shortly.' : 'Ready to use.'}</small>
-                    </div>`;
-            }
-        })
-        .catch(() => {
-            window.location.reload();
-        });
-    }
-
     function togglePasswordVisibility(inputId, btn) {
         var input = document.getElementById(inputId);
         if (!input) return;
@@ -449,7 +415,65 @@
                 localStorage.setItem('billing_device_id', devInput.value);
             }
         } catch (e) {}
+
+        fetch('/api/sync/server/')
+            .then(r => r.json())
+            .then(d => {
+                var u = document.getElementById('loginCloudUrl');
+                if (u && d.server_url) u.value = d.server_url;
+            })
+            .catch(() => {});
     })();
+
+    function testLoginCloudUrl() {
+        var box = document.getElementById('loginCloudAlert');
+        var url = (document.getElementById('loginCloudUrl').value || '').trim().replace(/\/+$/, '');
+        if (!url) return;
+        fetch(url + '/api/health/')
+            .then(r => {
+                box.className = r.ok ? 'alert alert-success py-1 px-2 small mb-2' : 'alert alert-warning py-1 px-2 small mb-2';
+                box.textContent = r.ok ? 'Server online and reachable!' : ('HTTP ' + r.status);
+                box.classList.remove('d-none');
+            })
+            .catch(() => {
+                box.className = 'alert alert-danger py-1 px-2 small mb-2';
+                box.textContent = 'Cannot reach ' + url;
+                box.classList.remove('d-none');
+            });
+    }
+
+    function saveLoginCloudConfig() {
+        var box = document.getElementById('loginCloudAlert');
+        var url = (document.getElementById('loginCloudUrl').value || '').trim().replace(/\/+$/, '');
+        var adminUser = (document.getElementById('loginCloudAdminUser').value || '').trim();
+        var adminPass = document.getElementById('loginCloudAdminPass').value || '';
+        var csrfEl = document.querySelector('input[name="csrfmiddlewaretoken"]');
+        fetch('/api/sync/server/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrfEl ? csrfEl.value : '',
+                'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify({
+                server_url: url,
+                enable_cloud_sync: true,
+                admin_username: adminUser,
+                admin_password: adminPass
+            })
+        })
+        .then(async r => ({ ok: r.ok, data: await r.json() }))
+        .then(({ ok, data }) => {
+            box.className = ok ? 'alert alert-success py-1 px-2 small mb-2' : 'alert alert-danger py-1 px-2 small mb-2';
+            box.textContent = data.message || (ok ? 'Cloud URL saved!' : 'Admin authentication required.');
+            box.classList.remove('d-none');
+        })
+        .catch(() => {
+            box.className = 'alert alert-danger py-1 px-2 small mb-2';
+            box.textContent = 'Failed to save configuration.';
+            box.classList.remove('d-none');
+        });
+    }
 </script>
 </body>
 </html>

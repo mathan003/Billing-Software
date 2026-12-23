@@ -49,13 +49,26 @@ class ReceiptDialog(ctk.CTkToplevel):
         # Totals
         sub_row = ctk.CTkFrame(container, fg_color="transparent")
         sub_row.pack(fill="x", pady=1)
-        ctk.CTkLabel(sub_row, text="Subtotal:", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="left")
+        ctk.CTkLabel(sub_row, text="Taxable Subtotal:", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="left")
         ctk.CTkLabel(sub_row, text=f"₹{invoice_data['subtotal']:.2f}", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="right")
+
+        tax_amt = float(invoice_data.get('tax_amount', 0.0))
+        if tax_amt > 0:
+            half_tax = tax_amt / 2.0
+            cgst_row = ctk.CTkFrame(container, fg_color="transparent")
+            cgst_row.pack(fill="x", pady=1)
+            ctk.CTkLabel(cgst_row, text="CGST (9%):", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="left")
+            ctk.CTkLabel(cgst_row, text=f"₹{half_tax:.2f}", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="right")
+
+            sgst_row = ctk.CTkFrame(container, fg_color="transparent")
+            sgst_row.pack(fill="x", pady=1)
+            ctk.CTkLabel(sgst_row, text="SGST (9%):", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="left")
+            ctk.CTkLabel(sgst_row, text=f"₹{half_tax:.2f}", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="right")
 
         tax_row = ctk.CTkFrame(container, fg_color="transparent")
         tax_row.pack(fill="x", pady=1)
-        ctk.CTkLabel(tax_row, text="Tax / GST:", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="left")
-        ctk.CTkLabel(tax_row, text=f"₹{invoice_data['tax_amount']:.2f}", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="right")
+        ctk.CTkLabel(tax_row, text="Total GST (18%):", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="left")
+        ctk.CTkLabel(tax_row, text=f"₹{tax_amt:.2f}", font=ctk.CTkFont(size=12), text_color="#64748b").pack(side="right")
 
         total_row = ctk.CTkFrame(container, fg_color="transparent")
         total_row.pack(fill="x", pady=4)
@@ -180,6 +193,19 @@ class BillingFrame(ctk.CTkFrame):
 
         ctk.CTkLabel(right_panel, text="Bill Summary", font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(16, 12), padx=16, anchor="w")
 
+        # GST Mode Switch (With GST 18% vs Without GST)
+        gst_mode_frame = ctk.CTkFrame(right_panel, fg_color="transparent")
+        gst_mode_frame.pack(fill="x", padx=16, pady=(0, 8))
+        self.gst_mode_var = tk.BooleanVar(value=True)
+        self.gst_switch = ctk.CTkSwitch(
+            gst_mode_frame,
+            text="18% GST (CGST 9% + SGST 9%)",
+            variable=self.gst_mode_var,
+            command=self._refresh_cart_view,
+            font=ctk.CTkFont(size=12, weight="bold")
+        )
+        self.gst_switch.pack(anchor="w")
+
         # Payment Method
         ctk.CTkLabel(right_panel, text="Payment Mode:", font=ctk.CTkFont(size=12, weight="bold")).pack(anchor="w", padx=16, pady=(4, 2))
         self.payment_mode_var = tk.StringVar(value="Cash")
@@ -192,15 +218,29 @@ class BillingFrame(ctk.CTkFrame):
 
         # Subtotal
         sub_row = ctk.CTkFrame(calc_box, fg_color="transparent")
-        sub_row.pack(fill="x", padx=12, pady=(10, 4))
-        ctk.CTkLabel(sub_row, text="Subtotal:", font=ctk.CTkFont(size=12)).pack(side="left")
+        sub_row.pack(fill="x", padx=12, pady=(10, 2))
+        ctk.CTkLabel(sub_row, text="Taxable Subtotal:", font=ctk.CTkFont(size=12)).pack(side="left")
         self.subtotal_label = ctk.CTkLabel(sub_row, text="₹0.00", font=ctk.CTkFont(size=12))
         self.subtotal_label.pack(side="right")
 
-        # Tax
+        # CGST
+        self.cgst_row = ctk.CTkFrame(calc_box, fg_color="transparent")
+        self.cgst_row.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(self.cgst_row, text="CGST (9%):", font=ctk.CTkFont(size=12)).pack(side="left")
+        self.cgst_label = ctk.CTkLabel(self.cgst_row, text="₹0.00", font=ctk.CTkFont(size=12))
+        self.cgst_label.pack(side="right")
+
+        # SGST
+        self.sgst_row = ctk.CTkFrame(calc_box, fg_color="transparent")
+        self.sgst_row.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(self.sgst_row, text="SGST (9%):", font=ctk.CTkFont(size=12)).pack(side="left")
+        self.sgst_label = ctk.CTkLabel(self.sgst_row, text="₹0.00", font=ctk.CTkFont(size=12))
+        self.sgst_label.pack(side="right")
+
+        # Total Tax
         tax_row = ctk.CTkFrame(calc_box, fg_color="transparent")
-        tax_row.pack(fill="x", padx=12, pady=4)
-        ctk.CTkLabel(tax_row, text="Tax / GST:", font=ctk.CTkFont(size=12)).pack(side="left")
+        tax_row.pack(fill="x", padx=12, pady=2)
+        ctk.CTkLabel(tax_row, text="Total GST (18%):", font=ctk.CTkFont(size=12)).pack(side="left")
         self.tax_label = ctk.CTkLabel(tax_row, text="₹0.00", font=ctk.CTkFont(size=12))
         self.tax_label.pack(side="right")
 
@@ -265,14 +305,20 @@ class BillingFrame(ctk.CTkFrame):
 
         price = float(product["price"])
         tax_pct = float(product.get("tax_percent", 0.0))
-        item_subtotal = price * qty
-        item_tax = (item_subtotal * tax_pct) / 100.0
-        line_total = item_subtotal + item_tax
+        # Selling price is inclusive of GST:
+        line_total = price * qty
+        if tax_pct > 0:
+            taxable_amt = line_total / (1.0 + (tax_pct / 100.0))
+            item_tax = line_total - taxable_amt
+        else:
+            taxable_amt = line_total
+            item_tax = 0.0
 
         # Check if already in cart, increment quantity
         for item in self.cart_items:
             if item["product_sku"] == product["sku"]:
                 item["quantity"] += qty
+                item["taxable_amount"] = item.get("taxable_amount", 0.0) + taxable_amt
                 item["tax_amount"] += item_tax
                 item["total_price"] += line_total
                 self._refresh_cart_view()
@@ -284,6 +330,7 @@ class BillingFrame(ctk.CTkFrame):
             "unit_price": price,
             "quantity": qty,
             "tax_percent": tax_pct,
+            "taxable_amount": taxable_amt,
             "tax_amount": item_tax,
             "discount_percent": 0.0,
             "total_price": line_total,
@@ -307,24 +354,36 @@ class BillingFrame(ctk.CTkFrame):
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        subtotal = 0.0
+        is_gst = self.gst_mode_var.get()
+        subtotal_taxable = 0.0
         tax_total = 0.0
+        grand_total = 0.0
 
         for item in self.cart_items:
-            subtotal += (item["unit_price"] * item["quantity"])
-            tax_total += item["tax_amount"]
+            line_tot = float(item["total_price"])
+            tax_pct = float(item.get("tax_percent", 0.0)) if is_gst else 0.0
+            grand_total += line_tot
+            if is_gst and tax_pct > 0:
+                taxable = line_tot / (1.0 + (tax_pct / 100.0))
+                tax = line_tot - taxable
+                subtotal_taxable += taxable
+                tax_total += tax
+            else:
+                subtotal_taxable += line_tot
+
             self.tree.insert("", "end", values=(
                 item["product_name"],
                 item["product_sku"],
                 f"{item['unit_price']:.2f}",
                 item["quantity"],
-                f"{item['tax_percent']:.0f}%",
+                f"{tax_pct:.0f}%" if is_gst else "0%",
                 f"{item['total_price']:.2f}"
             ))
 
-        grand_total = subtotal + tax_total
-
-        self.subtotal_label.configure(text=f"₹{subtotal:.2f}")
+        half_tax = tax_total / 2.0
+        self.subtotal_label.configure(text=f"₹{subtotal_taxable:.2f}")
+        self.cgst_label.configure(text=f"₹{half_tax:.2f}")
+        self.sgst_label.configure(text=f"₹{half_tax:.2f}")
         self.tax_label.configure(text=f"₹{tax_total:.2f}")
         self.grand_total_label.configure(text=f"₹{grand_total:.2f}")
 
@@ -333,9 +392,19 @@ class BillingFrame(ctk.CTkFrame):
             messagebox.showwarning("Empty Cart", "Please add at least one product to the cart.")
             return
 
-        subtotal = sum(i["unit_price"] * i["quantity"] for i in self.cart_items)
-        tax_total = sum(i["tax_amount"] for i in self.cart_items)
-        grand_total = subtotal + tax_total
+        is_gst = self.gst_mode_var.get()
+        grand_total = sum(float(i["total_price"]) for i in self.cart_items)
+        subtotal_taxable = 0.0
+        tax_total = 0.0
+        for i in self.cart_items:
+            tp = float(i["total_price"])
+            tx = float(i.get("tax_percent", 0.0)) if is_gst else 0.0
+            if is_gst and tx > 0:
+                taxable = tp / (1.0 + (tx / 100.0))
+                subtotal_taxable += taxable
+                tax_total += (tp - taxable)
+            else:
+                subtotal_taxable += tp
 
         # Generate unique invoice number: WIN-YYYYMMDD-HHMMSS
         now = datetime.now()
@@ -346,10 +415,15 @@ class BillingFrame(ctk.CTkFrame):
             "customer_name": self.cust_name_var.get().strip() or "Cash Customer",
             "customer_phone": self.cust_phone_var.get().strip(),
             "customer_email": "",
-            "subtotal": subtotal,
+            "is_gst_bill": is_gst,
+            "subtotal": subtotal_taxable,
+            "taxable_subtotal": subtotal_taxable if is_gst else grand_total,
             "tax_amount": tax_total,
+            "cgst_total": tax_total / 2.0,
+            "sgst_total": tax_total / 2.0,
             "discount_amount": 0.0,
             "grand_total": grand_total,
+            "paid_amount": grand_total,
             "payment_method": self.payment_mode_var.get(),
             "payment_status": "Paid",
             "notes": "Generated from Windows POS",

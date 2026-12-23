@@ -14,6 +14,7 @@ router.register(r"invoices", api_views.InvoiceViewSet, basename="api-invoices")
 urlpatterns = [
     # Authentication (Login only, Max 5 concurrent sessions)
     path("login/", views.login_view, name="login"),
+    path("login/resend-otp/", views.resend_device_otp, name="resend_device_otp"),
     path("logout/", views.logout_view, name="logout"),
 
     # Dashboard & Dedicated Quick Billing Terminal & Client Data Cleanup
@@ -57,16 +58,22 @@ urlpatterns = [
     path("admin-panel/", views.admin_panel, name="admin_panel"),
     path("admin-quick-unlock/", views.admin_quick_unlock, name="admin_quick_unlock"),
     path("admin-panel/company/", views.company_settings_update, name="company_settings_update"),
+    path("admin-panel/lock-client/", views.admin_lock_client_login, name="admin_lock_client_login"),
     path("admin-panel/purge-45-days/", views.run_45day_purge, name="run_45day_purge"),
     path("admin-panel/users/create/", views.admin_user_create, name="admin_user_create"),
     path("admin-panel/users/<int:user_id>/edit/", views.admin_user_edit, name="admin_user_edit"),
     path("admin-panel/users/<int:user_id>/delete/", views.admin_client_delete, name="admin_client_delete"),
+    path("admin-panel/change-credentials/", views.admin_change_credentials, name="admin_change_credentials"),
+    path("admin-panel/backup-database/", views.admin_backup_database, name="admin_backup_database"),
+    path("admin-panel/restore-database/", views.admin_restore_database, name="admin_restore_database"),
     path("admin-panel/users/<int:user_id>/password/", views.admin_user_password_change, name="admin_user_password_change"),
     path("admin-panel/clients/<int:client_id>/wipe-db/", views.admin_wipe_client_database, name="admin_wipe_client_database"),
     path("admin-panel/sessions/<int:session_id>/revoke/", views.admin_revoke_device_session, name="admin_revoke_device_session"),
     path("admin-panel/devices/<int:device_id>/revoke/", views.admin_revoke_registered_device, name="admin_revoke_registered_device"),
     path("admin-panel/devices/<int:device_id>/approve/", views.admin_approve_device_otp, name="admin_approve_device_otp"),
     path("admin-panel/devices/<int:device_id>/reject/", views.admin_reject_device_otp, name="admin_reject_device_otp"),
+    path("admin-panel/devices/<int:device_id>/send-email/", views.admin_send_device_otp_email, name="admin_send_device_otp_email"),
+    path("admin-panel/smtp-settings/", views.admin_save_smtp_settings, name="admin_save_smtp_settings"),
     path("admin-panel/users/<int:user_id>/device-limit/", views.admin_update_device_limit, name="admin_update_device_limit"),
     path("admin-panel/data/download-all/", views.admin_download_all_data, name="admin_download_all_data"),
     path("admin-panel/customers/<int:customer_id>/delete/", views.admin_delete_customer_or_data, name="admin_delete_customer_or_data"),
@@ -85,6 +92,15 @@ urlpatterns = [
     path("stock/add/", views.stock_add_inward, name="stock_add_inward"),
     path("stock/<int:product_id>/adjust/", views.stock_adjust_quantity, name="stock_adjust_quantity"),
     path("stock/export-csv/", views.stock_export_csv, name="stock_export_csv"),
+
+    # Purchases & Supplier Payables
+    path("purchases/", views.purchase_list, name="purchase_list"),
+    path("purchases/add/", views.purchase_add, name="purchase_add"),
+    path("purchases/<int:purchase_id>/edit/", views.purchase_edit, name="purchase_edit"),
+    path("purchases/<int:purchase_id>/pay/", views.purchase_pay, name="purchase_pay"),
+    path("purchases/<int:purchase_id>/delete/", views.purchase_delete, name="purchase_delete"),
+    path("purchases/export-csv/", views.purchase_export_csv, name="purchase_export_csv"),
+    path("purchases/export-pdf/", views.purchase_export_pdf, name="purchase_export_pdf"),
 
     # Statements & Reports (Daily / Weekly / Monthly / Custom Statements & CSV/PDF Exports)
     path("reports/", views.reports_dashboard_view, name="reports_dashboard"),
@@ -122,6 +138,16 @@ urlpatterns = [
     path("customers/<int:customer_id>/export-csv/", views.customer_export_csv, name="customer_export_csv"),
     path("customers/export-all-csv/", views.customers_export_all_csv, name="customers_export_all_csv"),
 
+    # Buyers & Suppliers Management (Directory, Stock Purchases, GSTIN & Mobile Search)
+    path("suppliers/", views.supplier_list, name="supplier_list"),
+    path("suppliers/export-csv/", views.supplier_export_csv, name="supplier_export_csv"),
+    path("suppliers/export-pdf/", views.supplier_export_pdf, name="supplier_export_pdf"),
+    path("suppliers/add/", views.supplier_add, name="supplier_add"),
+    path("suppliers/<int:supplier_id>/edit/", views.supplier_edit, name="supplier_edit"),
+    path("suppliers/<int:supplier_id>/delete/", views.supplier_delete, name="supplier_delete"),
+    path("suppliers/<int:supplier_id>/api/", views.supplier_get_api, name="supplier_get_api"),
+    path("suppliers/api/all/", views.supplier_get_all_api, name="supplier_get_all_api"),
+
     # Admin Panel - Shop Branches Management (Admin Only)
     path("admin-panel/branches/add/", views.branch_add, name="branch_add"),
     path("admin-panel/branches/<int:branch_id>/edit/", views.branch_edit, name="branch_edit"),
@@ -135,6 +161,7 @@ urlpatterns = [
     path("api/updates/download/exe/", api_views.UpdateDownloadView.as_view(), name="api-update-download-exe"),
     path("api/sync/push/", api_views.SyncPushView.as_view(), name="api-sync-push"),
     path("api/sync/pull/", api_views.SyncPullView.as_view(), name="api-sync-pull"),
+    path("api/invoices/next-number/", api_views.NextInvoiceNumberView.as_view(), name="api-invoice-next-number"),
     path("api/sync/status/", views.sync_status_view, name="api-sync-status"),
     path("api/sync/trigger/", views.sync_trigger_view, name="api-sync-trigger"),
     path("api/sync/server/", views.sync_server_config_view, name="api-sync-server"),

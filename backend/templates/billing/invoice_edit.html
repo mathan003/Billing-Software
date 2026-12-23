@@ -5,43 +5,67 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <div>
-        <h4 class="fw-bold mb-0">Alter / Edit Customer Bill</h4>
-        <p class="text-muted small mb-0">Editing Invoice <strong>#{{ invoice.invoice_number }}</strong> • Adjust products, quantities, prices, or add/remove items</p>
+        <h4 class="fw-bold mb-0">
+            {% if invoice.is_empty %}
+                Fill & Activate Empty Bill
+            {% else %}
+                Alter / Edit Customer Bill
+            {% endif %}
+        </h4>
+        <p class="text-muted small mb-0">Invoice <strong>#{{ invoice.invoice_number }}</strong> • Choose bill date, customer, products, quantities, and payment details</p>
     </div>
     <div class="d-flex gap-2">
-        <a href="{% url 'billing:invoice_detail' invoice.id %}" class="btn btn-outline-secondary">
-            <i class="fa-solid fa-arrow-left me-1"></i> Back to Receipt
+        <a href="{% url 'billing:invoice_list' %}" class="btn btn-outline-secondary">
+            <i class="fa-solid fa-arrow-left me-1"></i> Back to Invoices
         </a>
     </div>
 </div>
+
+{% if invoice.is_empty %}
+<div class="alert alert-warning border-0 shadow-sm rounded-4 d-flex align-items-center gap-3 mb-3">
+    <i class="fa-regular fa-file-lines fs-3 text-warning-emphasis"></i>
+    <div>
+        <div class="fw-bold text-dark">Empty Bill #{{ invoice.invoice_number }} (Ready to Fill Anytime)</div>
+        <div class="small text-muted">This bill number was preserved when the previous bill was deleted. Add customer details, bill date, and products below to activate it.</div>
+    </div>
+</div>
+{% endif %}
 
 <form method="post" id="editInvoiceForm">
     {% csrf_token %}
     <div class="row g-3">
         <!-- Left Column: Customer & Items -->
         <div class="col-12 col-lg-8">
-            <!-- Customer Card -->
+            <!-- Customer & Date Card -->
             <div class="card border-0 shadow-sm rounded-4 bg-white p-3 mb-3">
-                <h6 class="fw-bold mb-2 text-dark"><i class="fa-solid fa-user-check me-2 text-primary"></i>Customer Information</h6>
+                <h6 class="fw-bold mb-2 text-dark"><i class="fa-solid fa-user-check me-2 text-primary"></i>Bill Date & Customer Information</h6>
                 <div class="row g-2">
-                    <div class="col-12 col-md-5">
+                    <div class="col-12 col-md-4">
+                        <label class="form-label small fw-semibold"><i class="fa-solid fa-calendar-day text-primary me-1"></i>Bill Date (பில் தேதி) *</label>
+                        <input type="date" name="bill_date" class="form-control bg-light fw-semibold" value="{{ bill_date_value }}" required>
+                    </div>
+                    <div class="col-12 col-md-4">
                         <label class="form-label small fw-semibold">Select Customer</label>
                         <select name="customer_id" id="customerSelect" class="form-select bg-light">
                             <option value="">-- Choose Existing Customer --</option>
                             {% for c in customers %}
-                                <option value="{{ c.id }}" data-name="{{ c.name }}" data-phone="{{ c.phone }}" {% if invoice.customer_id == c.id %}selected{% endif %}>
+                                <option value="{{ c.id }}" data-name="{{ c.name }}" data-phone="{{ c.phone }}" data-address="{{ c.address|default:'' }}" {% if invoice.customer_id == c.id %}selected{% endif %}>
                                     {{ c.name }}{% if c.phone %} ({{ c.phone }}){% endif %}
                                 </option>
                             {% endfor %}
                         </select>
                     </div>
-                    <div class="col-6 col-md-4">
+                    <div class="col-12 col-md-4">
                         <label class="form-label small fw-semibold">Customer Name *</label>
-                        <input type="text" name="customer_name" id="customerName" class="form-control" value="{{ invoice.customer_name }}" required>
+                        <input type="text" name="customer_name" id="customerName" class="form-control" value="{% if invoice.is_empty %}Cash Customer{% else %}{{ invoice.customer_name }}{% endif %}" required>
                     </div>
-                    <div class="col-6 col-md-3">
+                    <div class="col-6 col-md-4">
                         <label class="form-label small fw-semibold">Phone Number</label>
                         <input type="tel" name="customer_phone" id="customerPhone" class="form-control" value="{{ invoice.customer_phone|default:'' }}">
+                    </div>
+                    <div class="col-6 col-md-8">
+                        <label class="form-label small fw-semibold">Customer Address</label>
+                        <input type="text" name="customer_address" id="customerAddress" class="form-control" value="{{ invoice.customer_address|default:'' }}" placeholder="Street / Area / City...">
                     </div>
                 </div>
             </div>
@@ -71,14 +95,20 @@
                             {% for item in invoice.items.all %}
                             <tr class="item-row">
                                 <td>
-                                    <select name="product_id[]" class="form-select product-select" required>
-                                        <option value="">-- Select Product --</option>
-                                        {% for p in products %}
-                                            <option value="{{ p.id }}" data-price="{{ p.price }}" data-unit="{{ p.unit }}" data-tax="{{ p.tax_percent }}" {% if item.product_id == p.id %}selected{% endif %}>
-                                                {{ p.display_name }} (₹{{ p.price }}/{{ p.unit }})
-                                            </option>
-                                        {% endfor %}
-                                    </select>
+                                    {% if item.product_id %}
+                                        <input type="hidden" name="product_name[]" value="">
+                                        <select name="product_id[]" class="form-select product-select" required>
+                                            <option value="">-- Select Product --</option>
+                                            {% for p in products %}
+                                                <option value="{{ p.id }}" data-price="{{ p.price }}" data-unit="{{ p.unit }}" data-tax="{{ p.tax_percent }}" {% if item.product_id == p.id %}selected{% endif %}>
+                                                    {{ p.display_name }} (₹{{ p.price }}/{{ p.unit }})
+                                                </option>
+                                            {% endfor %}
+                                        </select>
+                                    {% else %}
+                                        <input type="hidden" name="product_id[]" value="custom">
+                                        <input type="text" name="product_name[]" class="form-control" value="{{ item.product_name }}" placeholder="Custom product name" required>
+                                    {% endif %}
                                 </td>
                                 <td>
                                     <select name="unit[]" class="form-select unit-select">
@@ -108,6 +138,7 @@
                             {% empty %}
                             <tr class="item-row">
                                 <td>
+                                    <input type="hidden" name="product_name[]" value="">
                                     <select name="product_id[]" class="form-select product-select" required>
                                         <option value="">-- Select Product --</option>
                                         {% for p in products %}
@@ -144,9 +175,12 @@
                     </table>
                 </div>
 
-                <div class="mt-3">
+                <div class="mt-3 d-flex gap-2 flex-wrap">
                     <button type="button" class="btn btn-outline-primary btn-sm" id="addRowBtnBottom">
                         <i class="fa-solid fa-plus me-1"></i> + Add Product to Bill
+                    </button>
+                    <button type="button" class="btn btn-outline-success btn-sm" id="addCustomRowBtn">
+                        <i class="fa-solid fa-pen-to-square me-1"></i> + Other / Custom Item
                     </button>
                 </div>
             </div>
@@ -159,11 +193,19 @@
 
                 <div class="p-3 bg-light rounded-3 mb-3">
                     <div class="d-flex justify-content-between mb-2">
-                        <span class="text-muted">Subtotal:</span>
+                        <span class="text-muted">Subtotal (Taxable):</span>
                         <span class="fw-bold text-dark" id="dispSubtotal">₹{{ invoice.subtotal|floatformat:2 }}</span>
                     </div>
+                    <div class="d-flex justify-content-between mb-2" id="dispCgstRow" style="display:none !important;">
+                        <span class="text-muted">CGST (<span id="dispCgstRate">9.0</span>%):</span>
+                        <span class="fw-bold text-dark" id="dispCgst">₹0.00</span>
+                    </div>
+                    <div class="d-flex justify-content-between mb-2" id="dispSgstRow" style="display:none !important;">
+                        <span class="text-muted">SGST (<span id="dispSgstRate">9.0</span>%):</span>
+                        <span class="fw-bold text-dark" id="dispSgst">₹0.00</span>
+                    </div>
                     <div class="d-flex justify-content-between mb-2" id="dispTaxRow" {% if not active_shop_gst and invoice.tax_amount == 0 %}style="display:none !important;"{% endif %}>
-                        <span class="text-muted">Tax Amount:</span>
+                        <span class="text-muted">Total GST:</span>
                         <span class="fw-bold text-dark" id="dispTax">₹{{ invoice.tax_amount|floatformat:2 }}</span>
                     </div>
                     <div class="d-flex justify-content-between mb-2 text-warning-emphasis">
@@ -214,7 +256,7 @@
 
                 <div class="mb-3">
                     <label class="form-label small fw-semibold">Order / Return / Alteration Notes</label>
-                    <textarea name="notes" class="form-control" rows="2" placeholder="e.g. Returned 1 item, refunded ₹100">{{ invoice.notes|default:'' }}</textarea>
+                    <textarea name="notes" class="form-control" rows="2" placeholder="e.g. Returned 1 item, refunded ₹100">{% if not invoice.is_empty %}{{ invoice.notes|default:'' }}{% endif %}</textarea>
                 </div>
 
                 <div class="d-grid gap-2">
@@ -234,6 +276,7 @@
 <template id="rowTemplate">
     <tr class="item-row">
         <td>
+            <input type="hidden" name="product_name[]" value="">
             <select name="product_id[]" class="form-select product-select" required>
                 <option value="">-- Select Product --</option>
                 {% for p in products %}
@@ -266,16 +309,52 @@
         </td>
     </tr>
 </template>
+<template id="customRowTemplate">
+    <tr class="item-row">
+        <td>
+            <input type="hidden" name="product_id[]" value="custom">
+            <input type="text" name="product_name[]" class="form-control" placeholder="Enter custom product / service name" required>
+        </td>
+        <td>
+            <select name="unit[]" class="form-select unit-select">
+                <option value="Pcs" selected>Pcs</option>
+                <option value="KG">KG</option>
+                <option value="Pack">Pack</option>
+                <option value="Box">Box</option>
+                <option value="Ltr">Ltr</option>
+                <option value="Nos">Nos</option>
+                <option value="Set">Set</option>
+            </select>
+        </td>
+        <td>
+            <input type="number" step="0.01" min="0" name="unit_price[]" class="form-control price-input text-end" value="0.00" required>
+        </td>
+        <td>
+            <input type="number" step="0.01" min="0.01" name="quantity[]" class="form-control qty-input text-center fw-bold" value="1" required>
+        </td>
+        <td class="text-end fw-bold row-total">₹0.00</td>
+        <td class="text-center">
+            <button type="button" class="btn btn-sm btn-outline-danger remove-row-btn" title="Remove Item">
+                <i class="fa-solid fa-trash-can"></i>
+            </button>
+        </td>
+    </tr>
+</template>
 {% endblock %}
 
 {% block extra_js %}
 <script>
     const paidAmount = parseFloat("{{ invoice.paid_amount|default:'0' }}") || 0;
     const discountAmount = parseFloat("{{ invoice.discount_amount|default:'0' }}") || 0;
+    let grandTotalManuallyEdited = false;
 
     function recalculate() {
-        let subtotal = 0;
+        let subtotalTaxable = 0;
         let totalTax = 0;
+        let totalCgst = 0;
+        let totalSgst = 0;
+        let itemsGrossTotal = 0;
+        let maxTaxRate = 0;
 
         document.querySelectorAll('#itemsBody .item-row').forEach(row => {
             const select = row.querySelector('.product-select');
@@ -285,28 +364,45 @@
 
             const price = parseFloat(priceInput.value) || 0;
             const qty = parseFloat(qtyInput.value) || 0;
-            const selectedOpt = select.options[select.selectedIndex];
-            const hasShopGst = {% if active_shop_gst %}true{% else %}false{% endif %};
-            const taxPercent = (hasShopGst && selectedOpt) ? parseFloat(selectedOpt.dataset.tax || 0) : 0;
+            const selectedOpt = select ? select.options[select.selectedIndex] : null;
+            const taxPercent = selectedOpt ? parseFloat(selectedOpt.dataset.tax || 0) : 0;
 
-            const rowSub = price * qty;
-            const rowTax = (rowSub * taxPercent) / 100;
-            const rowTotal = rowSub + rowTax;
+            const rowGross = price * qty;
+            itemsGrossTotal += rowGross;
 
-            totalCell.textContent = '₹' + rowTotal.toFixed(2);
-            subtotal += rowSub;
-            totalTax += rowTax;
+            if (taxPercent > 0) {
+                if (taxPercent > maxTaxRate) maxTaxRate = taxPercent;
+                const taxable = rowGross / (1.0 + (taxPercent / 100.0));
+                const tax = rowGross - taxable;
+                const halfTax = tax / 2.0;
+                subtotalTaxable += taxable;
+                totalTax += tax;
+                totalCgst += halfTax;
+                totalSgst += halfTax;
+            } else {
+                subtotalTaxable += rowGross;
+            }
+
+            totalCell.textContent = '₹' + rowGross.toFixed(2);
         });
 
-        const computedGrandTotal = Math.max(0, subtotal + totalTax - discountAmount);
+        const computedGrandTotal = Math.max(0, itemsGrossTotal - discountAmount);
         const editGrandTotalInput = document.getElementById('editGrandTotalInput');
         let effectiveGrandTotal = computedGrandTotal;
         if (editGrandTotalInput) {
-            const entered = parseFloat(editGrandTotalInput.value);
-            if (!isNaN(entered) && entered >= 0) {
-                effectiveGrandTotal = entered;
-            } else {
+            if (!grandTotalManuallyEdited) {
                 editGrandTotalInput.value = computedGrandTotal.toFixed(2);
+                effectiveGrandTotal = computedGrandTotal;
+            } else {
+                const entered = parseFloat(editGrandTotalInput.value);
+                effectiveGrandTotal = (!isNaN(entered) && entered >= 0) ? entered : computedGrandTotal;
+                if (computedGrandTotal > 0 && effectiveGrandTotal !== computedGrandTotal) {
+                    const ratio = effectiveGrandTotal / computedGrandTotal;
+                    subtotalTaxable = subtotalTaxable * ratio;
+                    totalTax = totalTax * ratio;
+                    totalCgst = totalTax / 2.0;
+                    totalSgst = totalTax / 2.0;
+                }
             }
         }
 
@@ -320,16 +416,35 @@
         const balance = Math.max(0, effectiveGrandTotal - currentPaid);
         const returnAmount = (currentPaid > effectiveGrandTotal) ? (currentPaid - effectiveGrandTotal) : 0;
 
-        document.getElementById('dispSubtotal').textContent = '₹' + subtotal.toFixed(2);
+        document.getElementById('dispSubtotal').textContent = '₹' + subtotalTaxable.toFixed(2);
+        const dispCgstRow = document.getElementById('dispCgstRow');
+        const dispSgstRow = document.getElementById('dispSgstRow');
         const dispTaxRow = document.getElementById('dispTaxRow');
-        const hasShopGst = {% if active_shop_gst %}true{% else %}false{% endif %};
-        if (dispTaxRow) {
-            if (hasShopGst && totalTax > 0) {
+
+        if (totalTax > 0) {
+            const halfRate = (maxTaxRate / 2.0) || 9.0;
+            const rateLabel = halfRate % 1 === 0 ? halfRate.toFixed(0) : halfRate.toFixed(1);
+            const cgstRateSpan = document.getElementById("dispCgstRate");
+            const sgstRateSpan = document.getElementById("dispSgstRate");
+            if (cgstRateSpan) cgstRateSpan.innerText = rateLabel;
+            if (sgstRateSpan) sgstRateSpan.innerText = rateLabel;
+
+            if (dispCgstRow) {
+                dispCgstRow.style.setProperty("display", "flex", "important");
+                document.getElementById('dispCgst').textContent = '₹' + totalCgst.toFixed(2);
+            }
+            if (dispSgstRow) {
+                dispSgstRow.style.setProperty("display", "flex", "important");
+                document.getElementById('dispSgst').textContent = '₹' + totalSgst.toFixed(2);
+            }
+            if (dispTaxRow) {
                 dispTaxRow.style.setProperty("display", "flex", "important");
                 document.getElementById('dispTax').textContent = '₹' + totalTax.toFixed(2);
-            } else {
-                dispTaxRow.style.setProperty("display", "none", "important");
             }
+        } else {
+            if (dispCgstRow) dispCgstRow.style.setProperty("display", "none", "important");
+            if (dispSgstRow) dispSgstRow.style.setProperty("display", "none", "important");
+            if (dispTaxRow) dispTaxRow.style.setProperty("display", "none", "important");
         }
         document.getElementById('dispBalance').textContent = '₹' + balance.toFixed(2);
 
@@ -351,13 +466,17 @@
     const editDecTotalBtn = document.getElementById('editDecTotalBtn');
 
     if (editGrandTotalInput) {
-        editGrandTotalInput.addEventListener('input', recalculate);
+        editGrandTotalInput.addEventListener('input', function() {
+            grandTotalManuallyEdited = true;
+            recalculate();
+        });
     }
     if (editPaidAmountInput) {
         editPaidAmountInput.addEventListener('input', recalculate);
     }
     if (editIncTotalBtn) {
         editIncTotalBtn.addEventListener('click', function() {
+            grandTotalManuallyEdited = true;
             let cur = parseFloat(editGrandTotalInput.value || 0);
             editGrandTotalInput.value = (cur + 1).toFixed(2);
             recalculate();
@@ -365,6 +484,7 @@
     }
     if (editDecTotalBtn) {
         editDecTotalBtn.addEventListener('click', function() {
+            grandTotalManuallyEdited = true;
             let cur = parseFloat(editGrandTotalInput.value || 0);
             editGrandTotalInput.value = Math.max(0, cur - 1).toFixed(2);
             recalculate();
@@ -378,22 +498,32 @@
         const qtyInput = row.querySelector('.qty-input');
         const removeBtn = row.querySelector('.remove-row-btn');
 
-        select.addEventListener('change', function() {
-            const opt = select.options[select.selectedIndex];
-            if (opt && opt.value) {
-                priceInput.value = parseFloat(opt.dataset.price || 0).toFixed(2);
-                if (opt.dataset.unit) unitSelect.value = opt.dataset.unit;
-            }
+        if (select) {
+            select.addEventListener('change', function() {
+                const opt = select.options[select.selectedIndex];
+                if (opt && opt.value) {
+                    priceInput.value = parseFloat(opt.dataset.price || 0).toFixed(2);
+                    if (opt.dataset.unit) unitSelect.value = opt.dataset.unit;
+                }
+                grandTotalManuallyEdited = false;
+                recalculate();
+            });
+        }
+
+        priceInput.addEventListener('input', function() {
+            grandTotalManuallyEdited = false;
             recalculate();
         });
-
-        priceInput.addEventListener('input', recalculate);
-        qtyInput.addEventListener('input', recalculate);
+        qtyInput.addEventListener('input', function() {
+            grandTotalManuallyEdited = false;
+            recalculate();
+        });
 
         removeBtn.addEventListener('click', function() {
             const rows = document.querySelectorAll('#itemsBody .item-row');
             if (rows.length > 1) {
                 row.remove();
+                grandTotalManuallyEdited = false;
                 recalculate();
             } else {
                 alert('An invoice must have at least one product row.');
@@ -401,22 +531,30 @@
         });
     }
 
-    function addRow() {
-        const template = document.getElementById('rowTemplate');
+    function addRow(templateId = 'rowTemplate') {
+        const template = document.getElementById(templateId);
         const clone = template.content.cloneNode(true);
         const newRow = clone.querySelector('.item-row');
         document.getElementById('itemsBody').appendChild(newRow);
         attachRowEvents(newRow);
+        grandTotalManuallyEdited = false;
         recalculate();
     }
 
-    document.getElementById('addRowBtn').addEventListener('click', addRow);
-    document.getElementById('addRowBtnBottom').addEventListener('click', addRow);
+    document.getElementById('addRowBtn').addEventListener('click', () => addRow('rowTemplate'));
+    document.getElementById('addRowBtnBottom').addEventListener('click', () => addRow('rowTemplate'));
+    const addCustomBtn = document.getElementById('addCustomRowBtn');
+    if (addCustomBtn) {
+        addCustomBtn.addEventListener('click', () => addRow('customRowTemplate'));
+    }
 
     // Initial setup on all existing rows
     document.querySelectorAll('#itemsBody .item-row').forEach(row => {
         attachRowEvents(row);
     });
+    if (document.querySelectorAll('#itemsBody .item-row').length === 0) {
+        addRow('rowTemplate');
+    }
 
     // Customer Select dropdown change
     document.getElementById('customerSelect').addEventListener('change', function() {
@@ -424,6 +562,8 @@
         if (opt && opt.value) {
             document.getElementById('customerName').value = opt.dataset.name || '';
             document.getElementById('customerPhone').value = opt.dataset.phone || '';
+            const addrInput = document.getElementById('customerAddress');
+            if (addrInput) addrInput.value = opt.dataset.address || '';
         }
     });
 

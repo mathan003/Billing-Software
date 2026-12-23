@@ -9,7 +9,7 @@ from rest_framework import status, views, viewsets
 from rest_framework.response import Response
 from .models import (
     Product, Customer, Invoice, InvoiceItem, SyncLog,
-    CompanySettings, SoftwareUpdate, Purchase, PaymentRecord,
+    CompanySettings, SoftwareUpdate, Purchase, PurchaseItem, Supplier, PaymentRecord,
     Branch, UserProfile, RegisteredDevice, ProductCategory, ActiveUserSession, DeletedClient
 )
 from .serializers import (
@@ -35,6 +35,37 @@ class HealthCheckView(views.APIView):
             "status": "online",
             "server": "Django Billing Cloud Server",
             "version": "1.0.0",
+            "server_time": timezone.now().isoformat(),
+        })
+
+
+class NextInvoiceNumberView(views.APIView):
+    """
+    Returns the next continuous invoice number across both Web and Desktop terminals
+    for GST (YYYYYYYYNNN) or Without-GST (NG-YYYYYYYYNNN) series.
+    Allows picking any bill date without breaking sequential invoice numbering.
+    """
+    authentication_classes = []
+    permission_classes = []
+
+    def get(self, request):
+        is_gst_raw = str(request.query_params.get("is_gst_bill", "true")).strip().lower()
+        is_gst_bill = is_gst_raw not in ("0", "false", "no", "off")
+        fy_prefix = Invoice.get_financial_year_prefix(None)
+        series_prefix = fy_prefix if is_gst_bill else f"NG-{fy_prefix}"
+        max_seq = Invoice.get_max_sequence(series_prefix)
+        next_seq = max_seq + 1
+        next_number = f"{series_prefix}{next_seq:03d}"
+        while Invoice.objects.filter(invoice_number=next_number).exists():
+            next_seq += 1
+            next_number = f"{series_prefix}{next_seq:03d}"
+        return Response({
+            "status": "success",
+            "is_gst_bill": is_gst_bill,
+            "series_prefix": series_prefix,
+            "max_sequence": max_seq,
+            "next_sequence": next_seq,
+            "next_invoice_number": next_number,
             "server_time": timezone.now().isoformat(),
         })
 
@@ -65,6 +96,15 @@ class ClientAuthVerifyView(views.APIView):
 
         profile = getattr(user, "profile", None)
         is_admin = user.is_superuser or (profile and profile.role == "admin")
+
+        from .models import CompanySettings
+        company_cfg = CompanySettings.get_settings()
+        locked_client = (getattr(company_cfg, "locked_client_username", "") or "").strip()
+        if locked_client and not is_admin and user.username.lower() != locked_client.lower():
+            return Response({
+                "status": "error",
+                "message": f"Access Restricted: This software is locked exclusively to client '{locked_client}'. Other client logins are not permitted."
+            }, status=status.HTTP_403_FORBIDDEN)
 
         if not is_admin and profile and profile.access_mode == "online_only":
             return Response({
@@ -120,8 +160,16 @@ class ClientAuthVerifyView(views.APIView):
                             "message": "Invalid or expired 6-Digit Admin Verification OTP. Please check the code in the Website Admin Panel.",
                         }, status=status.HTTP_400_BAD_REQUEST)
                 else:
-                    # Generate 6-digit OTP and send to Website Admin Panel
-                    otp_code = pending_dev.generate_otp()
+                    # Enforce 5 OTP requests/day per client
+                    allowed, _, _ = RegisteredDevice.can_request_otp(user)
+                    if not allowed:
+                        return Response({
+                            "status": "otp_limit_reached",
+                            "message": "Daily OTP limit reached (maximum 5 OTP requests per client per day). Please try again tomorrow.",
+                        }, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+                    # Generate 6-digit OTP and dispatch strictly to Admin Email
+                    pending_dev.generate_otp()
                     pending_dev.ip_address = ip_addr
                     pending_dev.device_name = device_name
                     pending_dev.save(update_fields=["ip_address", "device_name"])
@@ -130,16 +178,17 @@ class ClientAuthVerifyView(views.APIView):
                     log_activity(
                         user,
                         "DEVICE_OTP",
-                        f"New system activation request for client '{username}' on '{device_name}' (IP: {ip_addr}). Admin 6-Digit Verification OTP: {otp_code}",
+                        f"New system activation request for client '{username}' on '{device_name}' (IP: {ip_addr}). OTP dispatched to mathan9361m@gmail.com.",
                         ip_address=ip_addr
                     )
 
                     return Response({
                         "status": "otp_required",
-                        "message": "New system detected. A 6-digit authorization OTP has been generated in the Website Admin Panel. Please obtain the OTP from your Administrator to authorize this computer.",
+                        "message": "New system detected. A 6-digit authorization OTP has been generated and sent to admin email (mathan9361m@gmail.com) and the Website Admin Panel. Please obtain the OTP from your Administrator to authorize this computer.",
                         "device_id": device_id,
                         "device_name": device_name,
                         "username": username,
+                        "admin_email": "mathan9361m@gmail.com",
                     }, status=status.HTTP_200_OK)
             else:
                 existing_dev.ip_address = ip_addr
@@ -270,11 +319,15 @@ class SyncPushView(views.APIView):
         categories_data = data.get("categories", [])
 
         synced_uuids = []
+        invoice_number_map = {}
         synced_products = []
         deleted_categories_data = data.get("deleted_categories", [])
         deleted_invoices_data = data.get("deleted_invoices", [])
+        purchases_data = data.get("purchases", [])
+        deleted_purchases_data = data.get("deleted_purchases", [])
         synced_customers = []
         synced_payments = []
+        synced_purchases = []
 
         try:
             with transaction.atomic():
@@ -491,6 +544,10 @@ class SyncPushView(views.APIView):
                     # Check if invoice already exists: update financial fields and customer info!
                     existing_inv = Invoice.objects.filter(invoice_uuid=inv_uuid).first()
                     if existing_inv:
+                        inv_is_empty = bool(inv_data.get("is_empty", existing_inv.is_empty))
+                        if "is_gst_bill" in inv_data:
+                            existing_inv.is_gst_bill = bool(inv_data.get("is_gst_bill"))
+                        existing_inv.is_empty = inv_is_empty
                         if not existing_inv.client and inv_owner:
                             existing_inv.client = inv_owner
                         if cust_obj and not existing_inv.customer:
@@ -499,7 +556,12 @@ class SyncPushView(views.APIView):
                         existing_inv.customer_phone = cust_phone or existing_inv.customer_phone
                         existing_inv.customer_address = cust_addr or existing_inv.customer_address
                         existing_inv.subtotal = Decimal(str(inv_data["subtotal"]))
-                        existing_inv.tax_amount = Decimal(str(inv_data.get("tax_amount", 0.00)))
+                        existing_inv.taxable_subtotal = Decimal(str(inv_data["subtotal"]))
+                        inv_tax = Decimal(str(inv_data.get("tax_amount", 0.00)))
+                        half_tax = (inv_tax / Decimal("2.0")).quantize(Decimal("0.01"))
+                        existing_inv.tax_amount = inv_tax
+                        existing_inv.cgst_total = half_tax
+                        existing_inv.sgst_total = inv_tax - half_tax
                         existing_inv.discount_amount = Decimal(str(inv_data.get("discount_amount", 0.00)))
                         existing_inv.grand_total = Decimal(str(inv_data["grand_total"]))
                         existing_inv.paid_amount = Decimal(str(paid_amt))
@@ -507,43 +569,74 @@ class SyncPushView(views.APIView):
                         existing_inv.payment_method = inv_data.get("payment_method", existing_inv.payment_method)
                         existing_inv.payment_status = inv_data.get("payment_status", existing_inv.payment_status)
                         existing_inv.notes = inv_data.get("notes", existing_inv.notes)
+                        if inv_data.get("created_at"):
+                            existing_inv.created_at = inv_data["created_at"]
                         existing_inv.is_deleted = False
                         existing_inv.save()
 
-                        # If items are provided on update, sync items
-                        if inv_data.get("items"):
+                        # Sync line items cleanly (or clear if converted to Empty Bill)
+                        if inv_is_empty:
+                            existing_inv.items.all().delete()
+                        elif inv_data.get("items") is not None and len(inv_data["items"]) > 0:
                             existing_inv.items.all().delete()
                             for item_data in inv_data["items"]:
                                 sku = item_data.get("product_sku", "").strip()
-                                product_match = None
-                                if sku:
-                                    product_match = Product.objects.filter(sku=sku).first()
+                                product_match = Product.objects.filter(sku=sku).first() if sku else None
+                                it_qty = Decimal(str(item_data["quantity"]))
+                                it_price = Decimal(str(item_data["unit_price"]))
+                                it_tot = Decimal(str(item_data["total_price"]))
+                                it_tax_pct = Decimal(str(item_data.get("tax_percent", 0.00)))
+                                if it_tax_pct > Decimal("0.00"):
+                                    it_taxable = ((it_tot * Decimal("100.00")) / (Decimal("100.00") + it_tax_pct)).quantize(Decimal("0.01"))
+                                    it_tax = it_tot - it_taxable
+                                    it_half_pct = (it_tax_pct / Decimal("2.0")).quantize(Decimal("0.01"))
+                                    it_cgst = (it_tax / Decimal("2.0")).quantize(Decimal("0.01"))
+                                    it_sgst = it_tax - it_cgst
+                                    it_taxable_rt = (it_taxable / it_qty).quantize(Decimal("0.01")) if it_qty else it_price
+                                else:
+                                    it_taxable = it_tot
+                                    it_tax = Decimal("0.00")
+                                    it_half_pct = Decimal("0.00")
+                                    it_cgst = Decimal("0.00")
+                                    it_sgst = Decimal("0.00")
+                                    it_taxable_rt = it_price
                                 InvoiceItem.objects.create(
                                     invoice=existing_inv,
                                     product=product_match,
                                     product_name=item_data["product_name"],
                                     product_sku=sku,
-                                    unit_price=item_data["unit_price"],
-                                    quantity=item_data["quantity"],
-                                    tax_percent=item_data.get("tax_percent", 0.00),
-                                    tax_amount=item_data.get("tax_amount", 0.00),
-                                    discount_percent=item_data.get("discount_percent", 0.00),
-                                    total_price=item_data["total_price"],
+                                    unit=item_data.get("unit", product_match.unit if product_match else "KG"),
+                                    unit_price=it_price,
+                                    quantity=it_qty,
+                                    tax_percent=it_tax_pct,
+                                    tax_amount=it_tax,
+                                    discount_percent=Decimal(str(item_data.get("discount_percent", 0.00))),
+                                    total_price=it_tot,
+                                    hsn_code=product_match.hsn_code if product_match else "",
+                                    taxable_rate=it_taxable_rt,
+                                    taxable_amount=it_taxable,
+                                    rate_incl_tax=it_price,
+                                    cgst_rate=it_half_pct,
+                                    cgst_amount=it_cgst,
+                                    sgst_rate=it_half_pct,
+                                    sgst_amount=it_sgst,
                                 )
 
+                        invoice_number_map[str(inv_uuid)] = existing_inv.invoice_number
                         synced_uuids.append(str(inv_uuid))
                         continue
 
-                    # Ensure unique invoice_number on server
+                    # Ensure unique continuous sequential invoice_number on server
+                    is_gst_bill = bool(inv_data.get("is_gst_bill", True))
+                    inv_is_empty = bool(inv_data.get("is_empty", False))
                     inv_num = inv_data["invoice_number"]
                     if Invoice.objects.filter(invoice_number=inv_num).exists():
                         existing_same = Invoice.objects.filter(invoice_number=inv_num, invoice_uuid=inv_uuid).first()
                         if not existing_same:
-                            parts = str(inv_num).split("-")
-                            prefix = parts[0] if len(parts) > 0 and parts[0] in ["WEB", "POS"] else "POS"
-                            date_str = parts[1] if len(parts) > 1 and parts[1].isdigit() else timezone.now().strftime("%Y%m%d")
-                            inv_num = Invoice.generate_invoice_number(prefix=prefix, date_str=date_str)
+                            inv_num = Invoice.generate_invoice_number(user=inv_owner, is_gst_bill=is_gst_bill)
 
+                    inv_tax = Decimal(str(inv_data.get("tax_amount", 0.00)))
+                    half_tax = (inv_tax / Decimal("2.0")).quantize(Decimal("0.01"))
                     invoice = Invoice.objects.create(
                         invoice_uuid=inv_uuid,
                         invoice_number=inv_num,
@@ -553,41 +646,76 @@ class SyncPushView(views.APIView):
                         customer_phone=cust_phone,
                         customer_address=cust_addr,
                         subtotal=inv_data["subtotal"],
-                        tax_amount=inv_data["tax_amount"],
+                        taxable_subtotal=inv_data["subtotal"],
+                        tax_amount=inv_tax,
+                        cgst_total=half_tax,
+                        sgst_total=inv_tax - half_tax,
                         discount_amount=inv_data["discount_amount"],
                         grand_total=inv_data["grand_total"],
                         paid_amount=paid_amt,
                         balance_amount=bal_amt,
                         payment_method=inv_data.get("payment_method", "Cash"),
                         payment_status=inv_data.get("payment_status", "Paid"),
+                        is_gst_bill=is_gst_bill,
+                        is_empty=inv_is_empty,
                         source="windows_app",
                         notes=inv_data.get("notes", ""),
                         created_at=inv_data["created_at"],
                     )
+                    invoice_number_map[str(inv_uuid)] = invoice.invoice_number
 
                     # Create Invoice Items & update stock
-                    for item_data in inv_data["items"]:
-                        sku = item_data.get("product_sku", "").strip()
-                        product_match = None
-                        if sku:
-                            product_match = Product.objects.filter(sku=sku).first()
-                            if product_match:
-                                qty = Decimal(str(item_data["quantity"]))
-                                product_match.stock_quantity = max(Decimal("0.00"), product_match.stock_quantity - qty)
-                                product_match.save(update_fields=["stock_quantity", "updated_at"])
+                    if not inv_is_empty:
+                        for item_data in inv_data.get("items", []):
+                            sku = item_data.get("product_sku", "").strip()
+                            product_match = None
+                            if sku:
+                                product_match = Product.objects.filter(sku=sku).first()
+                                if product_match:
+                                    qty = Decimal(str(item_data["quantity"]))
+                                    product_match.stock_quantity = max(Decimal("0.00"), product_match.stock_quantity - qty)
+                                    product_match.save(update_fields=["stock_quantity", "updated_at"])
 
-                        InvoiceItem.objects.create(
-                            invoice=invoice,
-                            product=product_match,
-                            product_name=item_data["product_name"],
-                            product_sku=sku,
-                            unit_price=item_data["unit_price"],
-                            quantity=item_data["quantity"],
-                            tax_percent=item_data.get("tax_percent", 0.00),
-                            tax_amount=item_data.get("tax_amount", 0.00),
-                            discount_percent=item_data.get("discount_percent", 0.00),
-                            total_price=item_data["total_price"],
-                        )
+                            it_qty = Decimal(str(item_data["quantity"]))
+                            it_price = Decimal(str(item_data["unit_price"]))
+                            it_tot = Decimal(str(item_data["total_price"]))
+                            it_tax_pct = Decimal(str(item_data.get("tax_percent", 0.00)))
+                            if it_tax_pct > Decimal("0.00"):
+                                it_taxable = ((it_tot * Decimal("100.00")) / (Decimal("100.00") + it_tax_pct)).quantize(Decimal("0.01"))
+                                it_tax = it_tot - it_taxable
+                                it_half_pct = (it_tax_pct / Decimal("2.0")).quantize(Decimal("0.01"))
+                                it_cgst = (it_tax / Decimal("2.0")).quantize(Decimal("0.01"))
+                                it_sgst = it_tax - it_cgst
+                                it_taxable_rt = (it_taxable / it_qty).quantize(Decimal("0.01")) if it_qty else it_price
+                            else:
+                                it_taxable = it_tot
+                                it_tax = Decimal("0.00")
+                                it_half_pct = Decimal("0.00")
+                                it_cgst = Decimal("0.00")
+                                it_sgst = Decimal("0.00")
+                                it_taxable_rt = it_price
+
+                            InvoiceItem.objects.create(
+                                invoice=invoice,
+                                product=product_match,
+                                product_name=item_data["product_name"],
+                                product_sku=sku,
+                                unit=item_data.get("unit", product_match.unit if product_match else "KG"),
+                                unit_price=it_price,
+                                quantity=it_qty,
+                                tax_percent=it_tax_pct,
+                                tax_amount=it_tax,
+                                discount_percent=Decimal(str(item_data.get("discount_percent", 0.00))),
+                                total_price=it_tot,
+                                hsn_code=product_match.hsn_code if product_match else "",
+                                taxable_rate=it_taxable_rt,
+                                taxable_amount=it_taxable,
+                                rate_incl_tax=it_price,
+                                cgst_rate=it_half_pct,
+                                cgst_amount=it_cgst,
+                                sgst_rate=it_half_pct,
+                                sgst_amount=it_sgst,
+                            )
 
                     synced_uuids.append(str(inv_uuid))
 
@@ -673,14 +801,104 @@ class SyncPushView(views.APIView):
                         u_prof.save()
                     synced_clients.append(c_uname)
 
+                # 6. Sync Purchase Deletions & Purchases from desktop app
+                for del_p_uuid in deleted_purchases_data:
+                    d_p_clean = str(del_p_uuid or "").strip()
+                    if d_p_clean:
+                        del_pq = Q(purchase_uuid=d_p_clean)
+                        if client_user:
+                            del_pq &= (Q(client=client_user) | Q(client__isnull=True))
+                        p_del_obj = Purchase.objects.filter(del_pq).first()
+                        if p_del_obj:
+                            p_del_obj.is_deleted = True
+                            p_del_obj.deleted_at = timezone.now()
+                            p_del_obj.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
+
+                for p_data in purchases_data:
+                    p_uuid = p_data["purchase_uuid"]
+                    p_owner = client_user
+                    p_uname = str(p_data.get("client_username") or "").strip()
+                    if p_uname:
+                        target_pu = User.objects.filter(username=p_uname).first()
+                        if target_pu:
+                            p_owner = target_pu
+                    sup_comp = str(p_data.get("supplier_company_name") or p_data.get("supplier_name") or "").strip()
+                    sup_obj = None
+                    if sup_comp:
+                        sup_q = Q(company_name__iexact=sup_comp)
+                        if p_owner:
+                            sup_q &= (Q(client=p_owner) | Q(client__isnull=True))
+                        sup_obj = Supplier.objects.filter(sup_q).first()
+                        if not sup_obj:
+                            sup_obj = Supplier.objects.create(
+                                client=p_owner,
+                                company_name=sup_comp,
+                                contact_person=p_data.get("contact_person", ""),
+                                gstin=p_data.get("gstin", ""),
+                                mobile=p_data.get("mobile", ""),
+                                email=p_data.get("email", ""),
+                                billing_address=p_data.get("billing_address", ""),
+                                state=p_data.get("state", "Tamil Nadu") or "Tamil Nadu",
+                                state_code=p_data.get("state_code", "33") or "33",
+                            )
+                    p_num = p_data["purchase_number"]
+                    p_obj = Purchase.objects.filter(purchase_uuid=p_uuid).first()
+                    if not p_obj:
+                        if Purchase.objects.filter(purchase_number=p_num).exists():
+                            p_num = Purchase.generate_purchase_number(user=p_owner)
+                        p_obj = Purchase(purchase_uuid=p_uuid, purchase_number=p_num, client=p_owner)
+                    p_obj.supplier = sup_obj or p_obj.supplier
+                    p_obj.supplier_name = p_data.get("supplier_name") or sup_comp or "Vendor"
+                    p_obj.supplier_company_name = sup_comp
+                    p_obj.contact_person = p_data.get("contact_person", "")
+                    p_obj.gstin = p_data.get("gstin", "")
+                    p_obj.mobile = p_data.get("mobile", "")
+                    p_obj.email = p_data.get("email", "")
+                    p_obj.billing_address = p_data.get("billing_address", "")
+                    p_obj.state = p_data.get("state", "Tamil Nadu") or "Tamil Nadu"
+                    p_obj.state_code = p_data.get("state_code", "33") or "33"
+                    p_obj.invoice_number = p_data.get("invoice_number", "")
+                    if p_data.get("purchase_date"):
+                        p_obj.purchase_date = p_data["purchase_date"]
+                    p_obj.subtotal = Decimal(str(p_data.get("subtotal", 0.00)))
+                    p_obj.tax_amount = Decimal(str(p_data.get("tax_amount", 0.00)))
+                    p_obj.discount_amount = Decimal(str(p_data.get("discount_amount", 0.00)))
+                    p_obj.total_amount = Decimal(str(p_data.get("total_amount", 0.00)))
+                    p_obj.paid_amount = Decimal(str(p_data.get("paid_amount", 0.00)))
+                    p_obj.payment_method = p_data.get("payment_method", "Cash")
+                    p_obj.payment_status = p_data.get("payment_status", "Paid")
+                    p_obj.notes = p_data.get("notes", "")
+                    p_obj.is_deleted = False
+                    p_obj.save()
+
+                    p_items = p_data.get("items", [])
+                    if p_items:
+                        p_obj.items.all().delete()
+                        for pi in p_items:
+                            pi_sku = str(pi.get("product_sku", "") or "").strip()
+                            pi_prod = Product.objects.filter(sku=pi_sku).first() if pi_sku else None
+                            PurchaseItem.objects.create(
+                                purchase=p_obj,
+                                product=pi_prod,
+                                item_name=pi["item_name"],
+                                item_sku=pi_sku,
+                                unit=pi.get("unit", "KG"),
+                                unit_price=Decimal(str(pi.get("unit_price", 0.00))),
+                                quantity=Decimal(str(pi.get("quantity", 1.00))),
+                                tax_percent=Decimal(str(pi.get("tax_percent", 0.00))),
+                                tax_amount=Decimal(str(pi.get("tax_amount", 0.00))),
+                                total_price=Decimal(str(pi.get("total_price", 0.00))),
+                            )
+                    synced_purchases.append(str(p_uuid))
+
                 # Log sync operation
-                total_synced = len(synced_uuids) + len(synced_products) + len(synced_customers) + len(synced_payments) + len(synced_clients)
+                total_synced = len(synced_uuids) + len(synced_products) + len(synced_customers) + len(synced_payments) + len(synced_clients) + len(synced_purchases)
                 SyncLog.objects.create(
                     device_id=device_id,
                     sync_type="push",
                     records_count=total_synced,
                     status="success",
-                    details=f"Synced {len(synced_uuids)} invoices, {len(synced_products)} products, {len(synced_customers)} customers, {len(synced_payments)} payments, {len(synced_clients)} clients.",
+                    details=f"Synced {len(synced_uuids)} invoices, {len(synced_products)} products, {len(synced_customers)} customers, {len(synced_payments)} payments, {len(synced_clients)} clients, {len(synced_purchases)} purchases.",
                 )
 
                 # Keep client device session and registered device record active on cloud
@@ -758,10 +976,12 @@ class SyncPushView(views.APIView):
                 "synced_count": total_synced,
                 "synced_invoices": synced_uuids,
                 "synced_uuids": synced_uuids,
+                "invoice_number_map": invoice_number_map,
                 "synced_products": synced_products,
                 "synced_customers": synced_customers,
                 "synced_payments": synced_payments,
                 "synced_clients": synced_clients,
+                "synced_purchases": synced_purchases,
                 "active_devices_count": push_active_cnt,
                 "max_allowed_devices": push_max_dev,
                 "server_time": timezone.now().isoformat(),
@@ -795,6 +1015,9 @@ class SyncPullView(views.APIView):
         client_username = request.query_params.get("client_username", "").strip()
         device_id = request.query_params.get("device_id", "").strip()
         client_user = User.objects.filter(username=client_username).first() if client_username else None
+        if not client_user and request.user and request.user.is_authenticated:
+            client_user = request.user
+            client_username = client_user.username
         is_admin_actor = (
             (client_user and (client_user.is_superuser or (hasattr(client_user, "profile") and client_user.profile.role == "admin")))
             or (client_username in ("admin", "Mathan003"))
@@ -905,18 +1128,44 @@ class SyncPullView(views.APIView):
             active_customer_phones = list(Customer.objects.filter(is_deleted=False).exclude(phone="").values_list("phone", flat=True))
             active_product_skus = list(products_qs.values_list("sku", flat=True))
         else:
-            all_del_prod_skus = []
-            # Unidentified client request: strictly return empty queries to prevent any data leak across clients!
-            products_qs = Product.objects.none()
-            deleted_products_qs = Product.objects.none()
-            customers_qs = Customer.objects.none()
-            categories_qs = ProductCategory.objects.filter(client__isnull=True, is_deleted=False)
-            deleted_categories_qs = ProductCategory.objects.none()
-            invoices_qs = Invoice.objects.none()
-            branches_qs = Branch.objects.filter(client__isnull=True, is_active=True)
-            active_uuids = []
-            active_customer_phones = []
-            active_product_skus = []
+            from billing.models import DeletedProduct
+            tombstone_skus = set(DeletedProduct.objects.filter(client__isnull=True).values_list("sku", flat=True))
+            soft_del_skus = set(Product.objects.filter(client__isnull=True, is_deleted=True).values_list("sku", flat=True))
+            all_del_prod_skus = list(tombstone_skus | soft_del_skus)
+
+            # Default / global catalog for requests without explicit tenant username (seed items, admin/unassigned catalog)
+            products_qs = Product.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_deleted=False,
+                is_active=True
+            ).exclude(sku__in=all_del_prod_skus)
+            deleted_products_qs = Product.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_deleted=True
+            )
+            customers_qs = Customer.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_deleted=False
+            )
+            categories_qs = ProductCategory.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_deleted=False
+            )
+            deleted_categories_qs = ProductCategory.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_deleted=True
+            )
+            invoices_qs = Invoice.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_deleted=False
+            ).prefetch_related("items").order_by("-created_at")[:200]
+            branches_qs = Branch.objects.filter(
+                Q(client__isnull=True) | Q(client__is_superuser=True),
+                is_active=True
+            )
+            active_uuids = [str(u) for u in invoices_qs.values_list("invoice_uuid", flat=True)]
+            active_customer_phones = list(customers_qs.exclude(phone="").values_list("phone", flat=True))
+            active_product_skus = list(products_qs.values_list("sku", flat=True))
 
         if since_str:
             try:
@@ -1012,6 +1261,8 @@ class SyncPullView(views.APIView):
                 "balance_amount": str(inv.balance_amount),
                 "payment_method": inv.payment_method,
                 "payment_status": inv.payment_status,
+                "is_gst_bill": inv.is_gst_bill,
+                "is_empty": inv.is_empty,
                 "source": inv.source,
                 "notes": inv.notes,
                 "created_at": inv.created_at.isoformat(),
@@ -1080,6 +1331,59 @@ class SyncPullView(views.APIView):
             list(Invoice.objects.filter(del_inv_scope, is_deleted=True).values_list("invoice_uuid", flat=True))
         ))
 
+        if is_client_only:
+            purchases_qs = Purchase.objects.filter(client=client_user, is_deleted=False).prefetch_related("items").order_by("-purchase_date", "-created_at")[:200]
+            deleted_purchases_qs = Purchase.objects.filter(client=client_user, is_deleted=True)
+        elif is_admin_actor:
+            purchases_qs = Purchase.objects.filter(is_deleted=False).prefetch_related("items").order_by("-purchase_date", "-created_at")[:200]
+            deleted_purchases_qs = Purchase.objects.filter(is_deleted=True)
+        else:
+            purchases_qs = Purchase.objects.filter(Q(client__isnull=True) | Q(client__is_superuser=True), is_deleted=False).prefetch_related("items").order_by("-purchase_date", "-created_at")[:200]
+            deleted_purchases_qs = Purchase.objects.filter(Q(client__isnull=True) | Q(client__is_superuser=True), is_deleted=True)
+
+        purchases_data = []
+        for purch in purchases_qs:
+            p_items = [
+                {
+                    "product_sku": pi.item_sku,
+                    "item_name": pi.item_name,
+                    "unit": pi.unit,
+                    "unit_price": str(pi.unit_price),
+                    "quantity": str(pi.quantity),
+                    "tax_percent": str(pi.tax_percent),
+                    "tax_amount": str(pi.tax_amount),
+                    "total_price": str(pi.total_price),
+                }
+                for pi in purch.items.all()
+            ]
+            purchases_data.append({
+                "purchase_uuid": str(purch.purchase_uuid),
+                "purchase_number": purch.purchase_number,
+                "client_username": purch.client.username if purch.client else "",
+                "supplier_name": purch.supplier_name,
+                "supplier_company_name": purch.supplier_company_name,
+                "contact_person": purch.contact_person,
+                "gstin": purch.gstin,
+                "mobile": purch.mobile,
+                "email": purch.email,
+                "billing_address": purch.billing_address,
+                "state": purch.state,
+                "state_code": purch.state_code,
+                "invoice_number": purch.invoice_number,
+                "purchase_date": purch.purchase_date.isoformat() if purch.purchase_date else "",
+                "subtotal": str(purch.subtotal),
+                "tax_amount": str(purch.tax_amount),
+                "discount_amount": str(purch.discount_amount),
+                "total_amount": str(purch.total_amount),
+                "paid_amount": str(purch.paid_amount),
+                "balance_amount": str(purch.balance_amount),
+                "payment_method": purch.payment_method,
+                "payment_status": purch.payment_status,
+                "notes": purch.notes,
+                "items": p_items,
+            })
+        deleted_purchases_list = [str(u) for u in deleted_purchases_qs.values_list("purchase_uuid", flat=True)]
+
         return Response({
             "status": "success",
             "server_time": timezone.now().isoformat(),
@@ -1094,6 +1398,9 @@ class SyncPullView(views.APIView):
             "invoices_count": len(invoices_data),
             "invoices": invoices_data,
             "deleted_invoices": deleted_invoices_list,
+            "purchases_count": len(purchases_data),
+            "purchases": purchases_data,
+            "deleted_purchases": deleted_purchases_list,
             "clients": clients_data,
             "company_settings": company_data,
             "client_profile": client_profile_data,

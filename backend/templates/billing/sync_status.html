@@ -80,14 +80,25 @@
             <i class="fa-solid fa-arrows-rotate me-1"></i> Sync Database Now
         </button>
     </div>
-    <form method="post" action="{% url 'billing:api-sync-server' %}" class="row g-2 align-items-center">
+    <form id="cloudServerConfigForm" onsubmit="saveServerUrl(event)" class="row g-2 align-items-end">
         {% csrf_token %}
-        <div class="col-12 col-md-8">
+        <div class="col-12 col-md-{% if not is_admin_user %}4{% else %}8{% endif %}">
+            <label class="form-label small text-muted mb-1">Private AIC Cloud URL</label>
             <div class="input-group">
                 <span class="input-group-text bg-light"><i class="fa-solid fa-link text-muted"></i></span>
-                <input type="url" name="server_url" id="targetServerUrlInput" class="form-control" required>
+                <input type="url" name="server_url" id="targetServerUrlInput" class="form-control" placeholder="https://aic.yourcompany.com" required>
             </div>
         </div>
+        {% if not is_admin_user %}
+        <div class="col-6 col-md-2">
+            <label class="form-label small text-muted mb-1">Admin Username</label>
+            <input type="text" name="admin_username" id="cloudAdminUsername" class="form-control" placeholder="Admin ID" required>
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label small text-muted mb-1">Admin Password</label>
+            <input type="password" name="admin_password" id="cloudAdminPassword" class="form-control" placeholder="Admin Password" required>
+        </div>
+        {% endif %}
         <div class="col-6 col-md-2">
             <button type="submit" class="btn btn-dark w-100">
                 <i class="fa-solid fa-floppy-disk me-1"></i> Save URL
@@ -110,12 +121,45 @@
                 const input = document.getElementById("targetServerUrlInput");
                 if (input && data.server_url) {
                     input.value = data.server_url;
-                } else if (input) {
-                    input.value = window.location.origin;
                 }
             })
             .catch(() => {});
     });
+
+    function saveServerUrl(evt) {
+        evt.preventDefault();
+        const alertBox = document.getElementById("serverTestAlert");
+        const url = (document.getElementById("targetServerUrlInput")?.value || "").trim().replace(/\/+$/, "");
+        const adminUsername = (document.getElementById("cloudAdminUsername")?.value || "").trim();
+        const adminPassword = document.getElementById("cloudAdminPassword")?.value || "";
+        const csrfToken = document.querySelector("#cloudServerConfigForm input[name='csrfmiddlewaretoken']")?.value || "";
+
+        fetch("{% url 'billing:api-sync-server' %}", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRFToken": csrfToken,
+                "X-Requested-With": "XMLHttpRequest"
+            },
+            body: JSON.stringify({
+                server_url: url,
+                enable_cloud_sync: true,
+                admin_username: adminUsername,
+                admin_password: adminPassword
+            })
+        })
+        .then(async res => ({ ok: res.ok, data: await res.json() }))
+        .then(({ ok, data }) => {
+            alertBox.className = ok ? "alert alert-success mt-3 mb-0 py-2 small" : "alert alert-danger mt-3 mb-0 py-2 small";
+            alertBox.textContent = data.message || (ok ? "Saved." : "Failed.");
+            alertBox.classList.remove("d-none");
+        })
+        .catch(() => {
+            alertBox.className = "alert alert-danger mt-3 mb-0 py-2 small";
+            alertBox.textContent = "Network error while saving cloud configuration.";
+            alertBox.classList.remove("d-none");
+        });
+    }
 
     function testServerUrl() {
         const input = document.getElementById("targetServerUrlInput");

@@ -74,31 +74,11 @@ def session_security_context(request):
         sess_cnt = ActiveUserSession.objects.filter(user=request.user).count()
         reg_cnt = RegisteredDevice.objects.filter(user=request.user, is_active=True, is_verified=True).count()
 
-        sm_active = None
-        sm_limit = None
-        try:
-            from sync_manager import get_sync_manager
-            sm = get_sync_manager()
-            if sm:
-                sm_active = getattr(sm, "active_devices_count", None)
-                sm_limit = getattr(sm, "max_allowed_devices", None)
-        except Exception:
-            pass
-
-        if sm_limit:
-            max_devices = sm_limit
-        active_count = max(sess_cnt, reg_cnt, sm_active or 0, 1)
+        active_count = max(sess_cnt, reg_cnt, 1)
         active_count = min(active_count, max_devices)
 
-    # Check for software updates published by admin
-    applied_ver = request.session.get("applied_update_version")
-    rejected_ver = request.session.get("rejected_update_version")
-    cookie_rejected = False
-    if latest_update:
-        cookie_rejected = request.COOKIES.get(f"rejected_update_{latest_update.version}") == "1"
+    # Software updates option disabled per user requirement
     available_software_update = None
-    if latest_update and latest_update.version != applied_ver and latest_update.version != rejected_ver and not cookie_rejected:
-        available_software_update = latest_update
 
     # Client-specific shop profile with fallback to company settings
     raw_shop = (profile.shop_name if (profile and profile.shop_name) else (company.company_name if company else "MathanHub"))

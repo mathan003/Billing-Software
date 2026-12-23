@@ -102,6 +102,9 @@
                                 data-cost-price="{{ p.cost_price }}"
                                 data-stock="{{ p.stock_quantity }}"
                                 data-tax="{{ p.tax_percent }}" data-hsn="{{ p.hsn_code }}"
+                                data-supplier-id="{{ p.supplier_id|default:'' }}"
+                                data-supplier-name="{{ p.supplier_name|default:'' }}"
+                                data-supplier-gst="{{ p.supplier_gst|default:'' }}"
                                 title="Edit / Update Product">
                                 <i class="fa-solid fa-pen-to-square"></i> Edit
                             </button>
@@ -182,28 +185,102 @@
                             </select>
                         </div>
                     </div>
-                    <div class="row g-2 mb-3">
-                        <div class="col-6">
-                            <label class="form-label small fw-semibold">Selling Price (₹) *</label>
-                            <input type="number" step="0.01" min="0" name="price" class="form-control" value="" required>
+                    <div class="mb-3 p-2 bg-light rounded-3 border">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label small fw-bold text-dark mb-0">
+                                <i class="fa-solid fa-percent text-primary me-1"></i>GST Tax Rate (வரி விகிதம்)
+                            </label>
+                            <span class="badge bg-primary-subtle text-primary border border-primary-subtle" id="addGstSplitBadge">9% CGST + 9% SGST</span>
                         </div>
+                        <div class="d-flex gap-1 flex-wrap mb-2" id="addGstPresets">
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('add', 0, this)">0%</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('add', 5, this)">5% (2.5%+2.5%)</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('add', 12, this)">12% (6%+6%)</button>
+                            <button type="button" class="btn btn-sm btn-primary active fw-bold gst-preset-btn" onclick="selectGstPreset('add', 18, this)">18% (9%+9%)</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('add', 28, this)">28% (14%+14%)</button>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <label class="form-label small fw-semibold mb-1">Tax / GST %</label>
+                                <div class="input-group input-group-sm">
+                                    <input type="number" step="0.01" min="0" name="tax_percent" id="addProdTax" class="form-control fw-bold" value="18.00" oninput="calculateGst('add')" required>
+                                    <span class="input-group-text">%</span>
+                                </div>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small fw-semibold mb-1">HSN/SAC Code</label>
+                                <input type="text" name="hsn_code" id="addProdHsn" class="form-control form-control-sm font-monospace" placeholder="85258090">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Pricing & Auto-Calculated GST Breakdown -->
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-primary">
+                                Selling Price (₹) * <span class="badge bg-primary text-white" style="font-size: 8px;">GST INCLUSIVE</span>
+                            </label>
+                            <input type="number" step="0.01" min="0" name="price" id="addProdPrice" class="form-control border-primary fw-bold" placeholder="0.00" value="" oninput="calculateGst('add')" required>
+                            <div class="form-text small" style="font-size: 0.72rem;">Customer selling rate (includes GST)</div>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold text-muted">
+                                Base Price (₹) <span class="badge bg-light text-muted border" style="font-size: 8px;">EXCL. GST</span>
+                            </label>
+                            <input type="number" step="0.01" min="0" id="addProdBasePrice" class="form-control bg-light" placeholder="0.00" oninput="onBasePriceChange('add')">
+                            <div class="form-text small" style="font-size: 0.72rem;">Auto-calculated or enter to compute</div>
+                        </div>
+                    </div>
+
+                    <!-- Live GST Split Card -->
+                    <div class="p-2 mb-3 rounded-3 bg-white border border-primary-subtle" id="addGstBreakdownCard">
+                        <div class="d-flex justify-content-between small text-muted mb-1">
+                            <span>Base / Taxable Amount (அடிப்படை விலை):</span>
+                            <span class="fw-semibold text-dark" id="addDispBase">₹0.00</span>
+                        </div>
+                        <div class="d-flex justify-content-between small text-muted mb-1">
+                            <span>CGST (<span id="addDispCgstRate">9.0</span>%):</span>
+                            <span class="fw-semibold text-dark" id="addDispCgst">₹0.00</span>
+                        </div>
+                        <div class="d-flex justify-content-between small text-muted mb-1">
+                            <span>SGST (<span id="addDispSgstRate">9.0</span>%):</span>
+                            <span class="fw-semibold text-dark" id="addDispSgst">₹0.00</span>
+                        </div>
+                        <div class="d-flex justify-content-between small border-top pt-1 text-primary fw-bold">
+                            <span>Total GST Included (18% வரி):</span>
+                            <span id="addDispGstTotal">₹0.00</span>
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
                         <div class="col-6">
                             <label class="form-label small fw-semibold">Buy / Purchase Cost (₹)</label>
                             <input type="number" step="0.01" min="0" name="cost_price" class="form-control" value="">
                         </div>
-                    </div>
-                    <div class="row g-2 mb-2">
                         <div class="col-6">
                             <label class="form-label small fw-semibold">Opening Stock</label>
                             <input type="number" step="any" min="0" name="stock_quantity" class="form-control" value="">
                         </div>
-                        <div class="col-3">
-                            <label class="form-label small fw-semibold">Tax / GST %</label>
-                            <input type="number" step="0.01" min="0" name="tax_percent" class="form-control" value="">
-                        </div>
-                        <div class="col-3">
-                            <label class="form-label small fw-semibold">HSN/SAC</label>
-                            <input type="text" name="hsn_code" class="form-control font-monospace" placeholder="85258090">
+                    </div>
+
+                    <!-- Supplier Selection / New Supplier Details -->
+                    <div class="p-2 bg-light rounded-3 border mb-2">
+                        <label class="form-label small fw-bold text-dark mb-1">
+                            <i class="fa-solid fa-truck-field text-primary me-1"></i>Supplier Details (சப்ளையர் விவரம்)
+                        </label>
+                        <select name="supplier_id" id="addSupplierSelect" class="form-select form-select-sm mb-2" onchange="onSelectSupplier('add', this)">
+                            <option value="">-- Select Existing Supplier or Enter New Below --</option>
+                            {% for sup in suppliers %}
+                                <option value="{{ sup.id }}" data-name="{{ sup.company_name }}" data-gstin="{{ sup.gstin|default:'' }}">{{ sup.company_name }}{% if sup.gstin %} (GST: {{ sup.gstin }}){% endif %}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <input type="text" name="supplier_name" id="addSupplierName" class="form-control form-control-sm" placeholder="Supplier Name">
+                            </div>
+                            <div class="col-6">
+                                <input type="text" name="supplier_gst" id="addSupplierGst" class="form-control form-control-sm text-uppercase font-monospace" placeholder="Supplier GST Number">
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -270,28 +347,103 @@
                             </select>
                         </div>
                     </div>
-                    <div class="row g-2 mb-3">
-                        <div class="col-6">
-                            <label class="form-label small fw-semibold">Selling Price (₹) *</label>
-                            <input type="number" step="0.01" min="0" name="price" id="editPrice" class="form-control" required>
+                    <!-- GST Rate Selector & Presets for Edit -->
+                    <div class="mb-3 p-2 bg-light rounded-3 border">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <label class="form-label small fw-bold text-dark mb-0">
+                                <i class="fa-solid fa-percent text-primary me-1"></i>GST Tax Rate (வரி விகிதம்)
+                            </label>
+                            <span class="badge bg-primary-subtle text-primary border border-primary-subtle" id="editGstSplitBadge">9% CGST + 9% SGST</span>
                         </div>
+                        <div class="d-flex gap-1 flex-wrap mb-2" id="editGstPresets">
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('edit', 0, this)">0%</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('edit', 5, this)">5% (2.5%+2.5%)</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('edit', 12, this)">12% (6%+6%)</button>
+                            <button type="button" class="btn btn-sm btn-primary active fw-bold gst-preset-btn" onclick="selectGstPreset('edit', 18, this)">18% (9%+9%)</button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary gst-preset-btn" onclick="selectGstPreset('edit', 28, this)">28% (14%+14%)</button>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <label class="form-label small fw-semibold mb-1">Tax / GST %</label>
+                                <div class="input-group input-group-sm">
+                                    <input type="number" step="0.01" min="0" name="tax_percent" id="editTax" class="form-control fw-bold" value="18.00" oninput="calculateGst('edit')" required>
+                                    <span class="input-group-text">%</span>
+                                </div>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small fw-semibold mb-1">HSN/SAC Code</label>
+                                <input type="text" name="hsn_code" id="editHsn" class="form-control form-control-sm font-monospace" placeholder="85258090">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Pricing & Auto-Calculated GST Breakdown for Edit -->
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-bold text-primary">
+                                Selling Price (₹) * <span class="badge bg-primary text-white" style="font-size: 8px;">GST INCLUSIVE</span>
+                            </label>
+                            <input type="number" step="0.01" min="0" name="price" id="editPrice" class="form-control border-primary fw-bold" placeholder="0.00" value="" oninput="calculateGst('edit')" required>
+                            <div class="form-text small" style="font-size: 0.72rem;">Customer selling rate (includes GST)</div>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold text-muted">
+                                Base Price (₹) <span class="badge bg-light text-muted border" style="font-size: 8px;">EXCL. GST</span>
+                            </label>
+                            <input type="number" step="0.01" min="0" id="editBasePrice" class="form-control bg-light" placeholder="0.00" oninput="onBasePriceChange('edit')">
+                            <div class="form-text small" style="font-size: 0.72rem;">Auto-calculated or enter to compute</div>
+                        </div>
+                    </div>
+
+                    <!-- Live GST Split Card for Edit -->
+                    <div class="p-2 mb-3 rounded-3 bg-white border border-primary-subtle" id="editGstBreakdownCard">
+                        <div class="d-flex justify-content-between small text-muted mb-1">
+                            <span>Base / Taxable Amount (அடிப்படை விலை):</span>
+                            <span class="fw-semibold text-dark" id="editDispBase">₹0.00</span>
+                        </div>
+                        <div class="d-flex justify-content-between small text-muted mb-1">
+                            <span>CGST (<span id="editDispCgstRate">9.0</span>%):</span>
+                            <span class="fw-semibold text-dark" id="editDispCgst">₹0.00</span>
+                        </div>
+                        <div class="d-flex justify-content-between small text-muted mb-1">
+                            <span>SGST (<span id="editDispSgstRate">9.0</span>%):</span>
+                            <span class="fw-semibold text-dark" id="editDispSgst">₹0.00</span>
+                        </div>
+                        <div class="d-flex justify-content-between small border-top pt-1 text-primary fw-bold">
+                            <span>Total GST Included (18% வரி):</span>
+                            <span id="editDispGstTotal">₹0.00</span>
+                        </div>
+                    </div>
+
+                    <div class="row g-2 mb-2">
                         <div class="col-6">
                             <label class="form-label small fw-semibold">Buy / Purchase Cost (₹)</label>
                             <input type="number" step="0.01" min="0" name="cost_price" id="editCostPrice" class="form-control">
                         </div>
-                    </div>
-                    <div class="row g-2 mb-2">
                         <div class="col-6">
                             <label class="form-label small fw-semibold">Stock Quantity</label>
                             <input type="number" step="any" min="0" name="stock_quantity" id="editStock" class="form-control">
                         </div>
-                        <div class="col-3">
-                            <label class="form-label small fw-semibold">Tax / GST %</label>
-                            <input type="number" step="0.01" min="0" name="tax_percent" id="editTax" class="form-control">
-                        </div>
-                        <div class="col-3">
-                            <label class="form-label small fw-semibold">HSN/SAC</label>
-                            <input type="text" name="hsn_code" id="editHsn" class="form-control font-monospace" placeholder="85258090">
+                    </div>
+
+                    <!-- Supplier Selection / New Supplier Details for Edit -->
+                    <div class="p-2 bg-light rounded-3 border mb-2">
+                        <label class="form-label small fw-bold text-dark mb-1">
+                            <i class="fa-solid fa-truck-field text-primary me-1"></i>Supplier Details (சப்ளையர் விவரம்)
+                        </label>
+                        <select name="supplier_id" id="editSupplierSelect" class="form-select form-select-sm mb-2" onchange="onSelectSupplier('edit', this)">
+                            <option value="">-- Select Existing Supplier or Enter New Below --</option>
+                            {% for sup in suppliers %}
+                                <option value="{{ sup.id }}" data-name="{{ sup.company_name }}" data-gstin="{{ sup.gstin|default:'' }}">{{ sup.company_name }}{% if sup.gstin %} (GST: {{ sup.gstin }}){% endif %}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="row g-2">
+                            <div class="col-6">
+                                <input type="text" name="supplier_name" id="editSupplierName" class="form-control form-control-sm" placeholder="Supplier Name">
+                            </div>
+                            <div class="col-6">
+                                <input type="text" name="supplier_gst" id="editSupplierGst" class="form-control form-control-sm text-uppercase font-monospace" placeholder="Supplier GST Number">
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -329,7 +481,188 @@
 
 {% block extra_js %}
 <script>
+    // GST Auto-Calculation & Preset Handlers
+    window.selectGstPreset = function(prefix, rate, btn) {
+        const taxInp = document.getElementById(prefix === 'add' ? 'addProdTax' : 'editTax');
+        if (taxInp) {
+            taxInp.value = parseFloat(rate).toFixed(2);
+        }
+        window.updateGstPresetButtons(prefix, rate);
+        window.calculateGst(prefix);
+    };
+
+    window.updateGstPresetButtons = function(prefix, rate) {
+        const container = document.getElementById(prefix === 'add' ? 'addGstPresets' : 'editGstPresets');
+        if (!container) return;
+        const targetRate = parseFloat(rate) || 0;
+        container.querySelectorAll(".gst-preset-btn").forEach(btn => {
+            const btnRateText = btn.innerText.split("%")[0].trim();
+            const btnRate = parseFloat(btnRateText) || 0;
+            if (Math.abs(btnRate - targetRate) < 0.01) {
+                btn.className = "btn btn-sm btn-primary active fw-bold gst-preset-btn";
+            } else {
+                btn.className = "btn btn-sm btn-outline-secondary gst-preset-btn";
+            }
+        });
+    };
+
+    window.onSelectSupplier = function(prefix, selEl) {
+        const opt = selEl.options[selEl.selectedIndex];
+        const nameInput = document.getElementById(prefix === 'add' ? 'addSupplierName' : 'editSupplierName');
+        const gstInput = document.getElementById(prefix === 'add' ? 'addSupplierGst' : 'editSupplierGst');
+        if (opt && opt.value) {
+            if (nameInput) nameInput.value = opt.getAttribute('data-name') || '';
+            if (gstInput) gstInput.value = opt.getAttribute('data-gstin') || '';
+        }
+    };
+
+    window.calculateGst = function(prefix) {
+        const priceInput = document.getElementById(prefix === 'add' ? 'addProdPrice' : 'editPrice');
+        const baseInput = document.getElementById(prefix === 'add' ? 'addProdBasePrice' : 'editBasePrice');
+        const taxInput = document.getElementById(prefix === 'add' ? 'addProdTax' : 'editTax');
+        const dispBase = document.getElementById(prefix === 'add' ? 'addDispBase' : 'editDispBase');
+        const dispCgst = document.getElementById(prefix === 'add' ? 'addDispCgst' : 'editDispCgst');
+        const dispSgst = document.getElementById(prefix === 'add' ? 'addDispSgst' : 'editDispSgst');
+        const dispCgstRate = document.getElementById(prefix === 'add' ? 'addDispCgstRate' : 'editDispCgstRate');
+        const dispSgstRate = document.getElementById(prefix === 'add' ? 'addDispSgstRate' : 'editDispSgstRate');
+        const dispGstTotal = document.getElementById(prefix === 'add' ? 'addDispGstTotal' : 'editDispGstTotal');
+        const splitBadge = document.getElementById(prefix === 'add' ? 'addGstSplitBadge' : 'editGstSplitBadge');
+
+        const sellingPrice = parseFloat(priceInput ? priceInput.value : 0) || 0;
+        const taxRate = parseFloat(taxInput ? taxInput.value : 0) || 0;
+
+        const halfRate = (taxRate / 2.0);
+        const rateLabel = halfRate % 1 === 0 ? halfRate.toFixed(0) : halfRate.toFixed(1);
+        if (dispCgstRate) dispCgstRate.innerText = rateLabel;
+        if (dispSgstRate) dispSgstRate.innerText = rateLabel;
+
+        if (splitBadge) {
+            if (taxRate > 0) {
+                splitBadge.innerText = `${rateLabel}% CGST + ${rateLabel}% SGST`;
+                splitBadge.className = "badge bg-primary-subtle text-primary border border-primary-subtle";
+            } else {
+                splitBadge.innerText = "0% GST (Exempt)";
+                splitBadge.className = "badge bg-light text-muted border";
+            }
+        }
+
+        if (taxRate > 0) {
+            // Selling price is INCLUSIVE of GST:
+            // Base = Selling Price / (1 + Tax% / 100)
+            const baseAmount = sellingPrice / (1.0 + (taxRate / 100.0));
+            const totalGst = sellingPrice - baseAmount;
+            const halfGst = totalGst / 2.0;
+
+            if (baseInput && document.activeElement !== baseInput) {
+                baseInput.value = baseAmount > 0 ? baseAmount.toFixed(2) : "";
+            }
+            if (dispBase) dispBase.innerText = "₹" + baseAmount.toFixed(2);
+            if (dispCgst) dispCgst.innerText = "₹" + halfGst.toFixed(2);
+            if (dispSgst) dispSgst.innerText = "₹" + halfGst.toFixed(2);
+            if (dispGstTotal) dispGstTotal.innerText = "₹" + totalGst.toFixed(2);
+        } else {
+            if (baseInput && document.activeElement !== baseInput) {
+                baseInput.value = sellingPrice > 0 ? sellingPrice.toFixed(2) : "";
+            }
+            if (dispBase) dispBase.innerText = "₹" + sellingPrice.toFixed(2);
+            if (dispCgst) dispCgst.innerText = "₹0.00";
+            if (dispSgst) dispSgst.innerText = "₹0.00";
+            if (dispGstTotal) dispGstTotal.innerText = "₹0.00";
+        }
+    };
+
+    window.onBasePriceChange = function(prefix) {
+        const priceInput = document.getElementById(prefix === 'add' ? 'addProdPrice' : 'editPrice');
+        const baseInput = document.getElementById(prefix === 'add' ? 'addProdBasePrice' : 'editBasePrice');
+        const taxInput = document.getElementById(prefix === 'add' ? 'addProdTax' : 'editTax');
+
+        const baseAmount = parseFloat(baseInput ? baseInput.value : 0) || 0;
+        const taxRate = parseFloat(taxInput ? taxInput.value : 0) || 0;
+
+        if (baseAmount > 0) {
+            const sellingPrice = baseAmount * (1.0 + (taxRate / 100.0));
+            if (priceInput) priceInput.value = sellingPrice.toFixed(2);
+        }
+        window.calculateGst(prefix);
+    };
+
+    const CATEGORY_HSN_MAP = {
+        'groceries': '1006',
+        'grocery': '1006',
+        'rice': '1006',
+        'grain': '1006',
+        'wheat': '1001',
+        'pulse': '0713',
+        'dal': '0713',
+        'dhal': '0713',
+        'oil': '1515',
+        'sugar': '1701',
+        'spice': '0910',
+        'masala': '0910',
+        'tea': '0902',
+        'coffee': '0901',
+        'beverage': '2202',
+        'drink': '2202',
+        'dairy': '0405',
+        'milk': '0401',
+        'ghee': '0405',
+        'snack': '1905',
+        'biscuit': '1905',
+        'bakery': '1905',
+        'stationery': '4820',
+        'paper': '4820',
+        'book': '4901',
+        'electronic': '8471',
+        'mouse': '8471',
+        'keyboard': '8471',
+        'computer': '8471',
+        'accessories': '8473',
+        'household': '3402',
+        'cleaning': '3402',
+        'detergent': '3402',
+        'soap': '3401',
+        'personal care': '3305',
+        'textile': '6203',
+        'clothing': '6203',
+        'hardware': '8205',
+        'medicine': '3004',
+        'general': '2106'
+    };
+
+    function getHsnForCategory(catName) {
+        if (!catName) return '2106';
+        const c = String(catName).toLowerCase().trim();
+        for (const [k, v] of Object.entries(CATEGORY_HSN_MAP)) {
+            if (c.includes(k)) return v;
+        }
+        return '2106';
+    }
+
     document.addEventListener("DOMContentLoaded", function() {
+        const addCatSel = document.getElementById("addProdCategorySelect");
+        const addHsnInp = document.getElementById("addProdHsn");
+        if (addCatSel && addHsnInp) {
+            if (!addHsnInp.value) addHsnInp.value = getHsnForCategory(addCatSel.value);
+            addCatSel.addEventListener("change", function() {
+                addHsnInp.value = getHsnForCategory(this.value);
+            });
+        }
+
+        const editCatSel = document.getElementById("editCategorySelect");
+        const editHsnInp = document.getElementById("editHsn");
+        if (editCatSel && editHsnInp) {
+            editCatSel.addEventListener("change", function() {
+                if (!editHsnInp.value || editHsnInp.dataset.autofilled === "true") {
+                    editHsnInp.value = getHsnForCategory(this.value);
+                    editHsnInp.dataset.autofilled = "true";
+                }
+            });
+            editHsnInp.addEventListener("input", function() {
+                editHsnInp.dataset.autofilled = "false";
+            });
+        }
+
+        if (window.calculateGst) window.calculateGst('add');
         // Floating toast alert helper for instant visual feedback
         function showProductToast(message, type = "success") {
             let container = document.getElementById("productToastContainer");
@@ -486,10 +819,28 @@
                         }
                     }
 
-                    document.getElementById("editPrice").value = this.getAttribute("data-price") || "0.00";
+                    const pPrice = this.getAttribute("data-price") || "0.00";
+                    const pTax = this.getAttribute("data-tax") || "18.00";
+                    const pHsn = this.getAttribute("data-hsn") || "";
+
+                    document.getElementById("editPrice").value = pPrice;
                     document.getElementById("editCostPrice").value = this.getAttribute("data-cost-price") || "0.00";
                     document.getElementById("editStock").value = this.getAttribute("data-stock") || "0";
-                    document.getElementById("editTax").value = this.getAttribute("data-tax") || "0.00";
+                    const editTaxField = document.getElementById("editTax");
+                    if (editTaxField) editTaxField.value = pTax;
+                    const editHsnField = document.getElementById("editHsn");
+                    if (editHsnField) editHsnField.value = pHsn;
+
+                    const editSupSel = document.getElementById("editSupplierSelect");
+                    const editSupName = document.getElementById("editSupplierName");
+                    const editSupGst = document.getElementById("editSupplierGst");
+                    if (editSupSel) editSupSel.value = this.getAttribute("data-supplier-id") || "";
+                    if (editSupName) editSupName.value = this.getAttribute("data-supplier-name") || "";
+                    if (editSupGst) editSupGst.value = this.getAttribute("data-supplier-gst") || "";
+
+                    updateGstPresetButtons('edit', parseFloat(pTax) || 0);
+                    calculateGst('edit');
+
                     openModalSafe(document.getElementById("editProductModal"));
                 });
             }
@@ -558,6 +909,10 @@
                             data-cost-price="${p.cost_price}"
                             data-stock="${p.stock_quantity}"
                             data-tax="${p.tax_percent}"
+                            data-hsn="${p.hsn_code || ''}"
+                            data-supplier-id="${p.supplier_id || ''}"
+                            data-supplier-name="${p.supplier_name || ''}"
+                            data-supplier-gst="${p.supplier_gst || ''}"
                             title="Edit / Update Product">
                             <i class="fa-solid fa-pen-to-square"></i> Edit
                         </button>
@@ -738,6 +1093,10 @@
                                 editBtn.setAttribute("data-cost-price", p.cost_price);
                                 editBtn.setAttribute("data-stock", p.stock_quantity);
                                 editBtn.setAttribute("data-tax", p.tax_percent);
+                                editBtn.setAttribute("data-hsn", p.hsn_code || "");
+                                editBtn.setAttribute("data-supplier-id", p.supplier_id || "");
+                                editBtn.setAttribute("data-supplier-name", p.supplier_name || "");
+                                editBtn.setAttribute("data-supplier-gst", p.supplier_gst || "");
                             }
 
                             // Briefly highlight updated row

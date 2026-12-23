@@ -162,6 +162,17 @@
     </div>
 </div>
 
+{% if invoice.is_empty %}
+<div class="alert alert-warning border-0 shadow-sm rounded-3 d-flex justify-content-between align-items-center mb-3 no-print" style="max-width: 820px; margin: 0 auto; display: flex !important;">
+    <div>
+        <strong><i class="fa-regular fa-file-lines me-1"></i> Empty Bill #{{ invoice.invoice_number }}</strong> — This bill number is reserved and ready to be filled anytime.
+    </div>
+    <a href="{% url 'billing:invoice_edit' invoice.id %}" class="btn btn-sm btn-warning fw-bold text-dark">
+        <i class="fa-solid fa-pen-to-square me-1"></i> Fill & Activate Bill
+    </a>
+</div>
+{% endif %}
+
 <!-- Delete Confirmation Modal -->
 <div class="modal fade text-start no-print" id="deleteDetailModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
@@ -175,8 +186,8 @@
             <form method="post" action="{% url 'billing:invoice_delete' invoice.id %}">
                 {% csrf_token %}
                 <div class="modal-body p-4">
-                    <p class="text-dark mb-2 fw-semibold">Move this invoice to Recycle Bin?</p>
-                    <p class="text-muted small mb-3">The bill will be kept safely in the <strong>Recycle Bin for 3 days</strong>. You can restore it anytime during this period. After 3 days, it will be permanently deleted.</p>
+                    <p class="text-dark mb-2 fw-semibold">Convert invoice #{{ invoice.invoice_number }} into an Empty Bill?</p>
+                    <p class="text-muted small mb-3">The invoice number <strong>{{ invoice.invoice_number }}</strong> will be kept safely with cleared items and zero totals, so you can edit and reuse it anytime without breaking invoice sequence.</p>
                     <div class="p-3 bg-light rounded-3 mb-3 small">
                         <div><strong>Invoice #:</strong> {{ invoice.invoice_number }}</div>
                         <div><strong>Customer:</strong> {{ invoice.customer_name }}</div>
@@ -190,7 +201,7 @@
                 <div class="modal-footer border-0">
                     <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
                     <button type="submit" class="btn btn-danger fw-bold px-3">
-                        <i class="fa-solid fa-trash-can me-1"></i> Move to Recycle Bin
+                        <i class="fa-solid fa-eraser me-1"></i> Convert to Empty Bill
                     </button>
                 </div>
             </form>
@@ -203,7 +214,9 @@
     <div class="tax-invoice-box shadow-sm">
         <!-- Title Banner -->
         <div class="text-center py-1 border-bottom border-dark bg-white">
-            <h5 class="fw-bold text-uppercase mb-0 text-dark" style="letter-spacing: 1.5px; font-size: 13px;">Tax Invoice</h5>
+            <h5 class="fw-bold text-uppercase mb-0 text-dark" style="letter-spacing: 1.5px; font-size: 13px;">
+                {% if invoice.is_gst_bill %}Tax Invoice{% else %}Retail Invoice / Bill of Supply{% endif %}
+            </h5>
         </div>
 
         <!-- Top Section: Seller Details Left | Dispatch & Order Grid Right -->
@@ -254,12 +267,15 @@
                         </tr>
                         <tr>
                             <td>
-                                <div class="text-muted" style="font-size: 8.5px;">Supplier's Ref.</div>
-                                <div class="text-dark">{{ invoice.branch_name|default:"" }}</div>
+                                <div class="text-muted" style="font-size: 8.5px;">Branch / Supplier's Ref.</div>
+                                <div class="text-dark fw-semibold">{{ invoice.branch.name|default:invoice.branch_name|default:"" }}</div>
+                                {% if invoice.branch and invoice.branch.address %}
+                                <div class="text-muted" style="font-size: 8.5px; line-height: 1.2;">{{ invoice.branch.address }}</div>
+                                {% endif %}
                             </td>
                             <td>
                                 <div class="text-muted" style="font-size: 8.5px;">Other Reference(s)</div>
-                                <div class="text-dark"></div>
+                                <div class="text-dark">{% if invoice.branch and invoice.branch.phone %}{{ invoice.branch.phone }}{% endif %}</div>
                             </td>
                         </tr>
                         <tr>
@@ -340,6 +356,7 @@
         <!-- Main Items Table -->
         <div class="table-responsive">
             <table class="table table-sm table-bordered border-dark mb-0 gst-items-table">
+                {% if invoice.is_gst_bill %}
                 <thead class="text-center align-middle bg-light">
                     <tr>
                         <th style="width: 32px;">Sl<br>No.</th>
@@ -373,18 +390,18 @@
 
                     <!-- Subtotal row inside items table -->
                     <tr class="border-top border-dark">
-                        <td colspan="7" class="text-end fw-semibold"></td>
+                        <td colspan="7" class="text-end fw-semibold">Subtotal (Taxable Value)</td>
                         <td class="text-end fw-bold">{{ total_taxable_value|floatformat:2 }}</td>
                     </tr>
                     {% if total_cgst_amount > 0 %}
                     <tr>
-                        <td colspan="7" class="text-end fw-semibold">CGST</td>
+                        <td colspan="7" class="text-end fw-semibold">CGST (9%)</td>
                         <td class="text-end">{{ total_cgst_amount|floatformat:2 }}</td>
                     </tr>
                     {% endif %}
                     {% if total_sgst_amount > 0 %}
                     <tr>
-                        <td colspan="7" class="text-end fw-semibold">SGST</td>
+                        <td colspan="7" class="text-end fw-semibold">SGST (9%)</td>
                         <td class="text-end">{{ total_sgst_amount|floatformat:2 }}</td>
                     </tr>
                     {% endif %}
@@ -399,7 +416,7 @@
                     </tr>
                     {% endif %}
 
-                    <!-- Total Row (Matches exactly the sample image) -->
+                    <!-- Total Row -->
                     <tr class="border-top border-bottom border-dark bg-light fw-bold">
                         <td class="text-center">Total</td>
                         <td></td>
@@ -414,6 +431,70 @@
                         </td>
                     </tr>
                 </tbody>
+                {% else %}
+                <thead class="text-center align-middle bg-light">
+                    <tr>
+                        <th style="width: 35px;">Sl<br>No.</th>
+                        <th>Description of Goods</th>
+                        <th style="width: 80px;">Quantity</th>
+                        <th style="width: 85px;">Price (₹)</th>
+                        <th style="width: 50px;">per</th>
+                        <th style="width: 100px;">Total (₹)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in items_data %}
+                    <tr>
+                        <td class="text-center align-top">{{ item.sl_no }}</td>
+                        <td class="align-top">
+                            <strong class="d-block text-dark">{{ item.product_name }}</strong>
+                            {% if item.item_notes %}
+                            <div class="text-muted fst-italic" style="font-size: 9px; line-height: 1.2;">{{ item.item_notes }}</div>
+                            {% endif %}
+                        </td>
+                        <td class="text-center align-top fw-bold">{{ item.quantity|floatformat }} {{ item.unit }}</td>
+                        <td class="text-end align-top">{{ item.rate_incl_tax|floatformat:2 }}</td>
+                        <td class="text-center align-top text-muted small">{{ item.unit }}</td>
+                        <td class="text-end align-top fw-bold">{{ item.total_price|floatformat:2 }}</td>
+                    </tr>
+                    {% endfor %}
+
+                    <!-- Subtotal row inside items table -->
+                    <tr class="border-top border-dark">
+                        <td colspan="5" class="text-end fw-semibold">Subtotal</td>
+                        <td class="text-end fw-bold">{{ invoice.subtotal|floatformat:2 }}</td>
+                    </tr>
+                    {% if invoice.discount_amount > 0 %}
+                    <tr>
+                        <td colspan="5" class="text-end fw-semibold text-success">Discount</td>
+                        <td class="text-end text-success">- {{ invoice.discount_amount|floatformat:2 }}</td>
+                    </tr>
+                    {% endif %}
+                    {% if round_off != 0 %}
+                    <tr>
+                        <td colspan="5" class="text-end fw-semibold">
+                            {% if round_off < 0 %}Less : ROUNDED OFF{% else %}Add : ROUNDED OFF{% endif %}
+                        </td>
+                        <td class="text-end">
+                            {% if round_off < 0 %}(-){{ round_off|stringformat:".2f"|slice:"1:" }}{% else %}{{ round_off|floatformat:2 }}{% endif %}
+                        </td>
+                    </tr>
+                    {% endif %}
+
+                    <!-- Total Row -->
+                    <tr class="border-top border-bottom border-dark bg-light fw-bold">
+                        <td class="text-center">Total</td>
+                        <td></td>
+                        <td class="text-center">{{ total_qty|floatformat:0 }} Nos</td>
+                        <td></td>
+                        <td></td>
+                        <td class="text-end">
+                            <span class="fs-6">₹ {{ invoice.grand_total|floatformat:2 }}</span>
+                            <div class="small text-muted fw-normal" style="font-size: 8px;">E. & O.E</div>
+                        </td>
+                    </tr>
+                </tbody>
+                {% endif %}
             </table>
         </div>
 
@@ -423,6 +504,7 @@
             <strong class="text-dark fs-6">{{ amount_in_words }}</strong>
         </div>
 
+        {% if invoice.is_gst_bill and total_tax_amount > 0 %}
         <!-- GST Tax Breakdown Table -->
         <div class="table-responsive">
             <table class="table table-sm table-bordered border-dark mb-0 gst-tax-table text-center align-middle">
@@ -471,6 +553,7 @@
             <span class="text-muted">Tax Amount (in words) : </span>
             <strong class="text-dark">{{ tax_in_words }}</strong>
         </div>
+        {% endif %}
 
         <!-- Bottom Box: Company Bank Details Left | Authorized Signatory Right -->
         <div class="row g-0">

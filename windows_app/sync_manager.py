@@ -17,7 +17,14 @@ class SyncManager:
     Completely seamless and transparent - no invasive sync UI.
     """
     def __init__(self, server_url=None, interval_seconds=10):
-        self.server_url = (server_url or os.getenv("CLOUD_SERVER_URL", "https://billing-software-production-d0f2.up.railway.app")).rstrip("/")
+        cfg_url = ""
+        try:
+            from billing.device_utils import get_desktop_pos_config
+            cfg_url = (get_desktop_pos_config() or {}).get("server_url", "")
+        except Exception:
+            pass
+        resolved = server_url or cfg_url or os.getenv("CLOUD_SERVER_URL", "")
+        self.server_url = str(resolved or "").strip().rstrip("/")
         self.interval = interval_seconds
         self.running = False
         self.thread = None
@@ -49,7 +56,7 @@ class SyncManager:
         self._manual_trigger.set()
 
     def get_candidate_urls(self):
-        """Returns ordered list of candidate servers to connect to (Railway cloud, user configured, local dev)"""
+        """Returns ordered list of configured Private AIC Cloud URLs (no unsolicited public fallbacks)."""
         urls = []
         try:
             from billing.device_utils import get_desktop_pos_config
@@ -61,21 +68,11 @@ class SyncManager:
             pass
 
         env_url = os.getenv("CLOUD_SERVER_URL", "").strip()
-        if env_url and env_url not in urls:
+        if env_url and env_url.rstrip("/") not in urls:
             urls.append(env_url.rstrip("/"))
 
-        if self.server_url and self.server_url not in urls:
+        if self.server_url and self.server_url.rstrip("/") not in urls:
             urls.append(self.server_url.rstrip("/"))
-
-        # Strict Railway Production Server
-        railway_url = "https://billing-software-production-d0f2.up.railway.app"
-        if railway_url not in urls:
-            urls.append(railway_url)
-
-        # Local development server fallback
-        for local_url in ["http://127.0.0.1:8000", "http://localhost:8000"]:
-            if local_url not in urls:
-                urls.append(local_url)
 
         return urls
 
@@ -135,8 +132,8 @@ class SyncManager:
                 from django.contrib.auth.models import User
                 u = User.objects.filter(username=client_username).first()
                 if u and hasattr(u, "profile"):
-                    # Offline users must NOT use cloud or main database
-                    if u.profile.access_mode == "offline_only" or not pos_cfg.get("enable_cloud_sync", False):
+                    # Offline users stay local-only; otherwise cloud sync defaults to enabled when URL is set
+                    if u.profile.access_mode == "offline_only" or not pos_cfg.get("enable_cloud_sync", True):
                         self.is_online = False
                         self.is_syncing = False
                         self.last_sync_status = "offline_local_mode"
@@ -145,9 +142,15 @@ class SyncManager:
         except Exception:
             pass
 
-        # 1. Probe candidate servers to find a responsive endpoint
+        # 1. Probe configured Private AIC Cloud URLs
         active_url = None
         candidates = self.get_candidate_urls()
+        if not candidates:
+            self.is_online = False
+            self.is_syncing = False
+            self.last_sync_status = "not_configured"
+            self.last_error = None
+            return
         ordered_candidates = [self.server_url] + [u for u in candidates if u != self.server_url]
 
         for url in ordered_candidates:
@@ -250,12 +253,14 @@ class SyncManager:
                     "balance_amount": str(inv.balance_amount),
                     "payment_method": inv.payment_method,
                     "payment_status": inv.payment_status,
+                    "is_gst_bill": getattr(inv, "is_gst_bill", True),
+                    "is_empty": getattr(inv, "is_empty", False),
                     "notes": inv.notes,
                     "created_at": inv.created_at.isoformat(),
                     "items": items_data,
                 })
 
-            from billing.models import ProductCategory, DeletedInvoice
+            from billing.models import ProductCategory, DeletedInvoice, Purchase
             from django.contrib.auth.models import User
             from django.db.models import Q
             c_user = User.objects.filter(username=client_username).first() if client_username else None
@@ -369,7 +374,52 @@ class SyncManager:
                         "updated_at": p.updated_at.isoformat() if (p and p.updated_at) else "",
                     })
 
-            if not invoices_payload and not customers_payload and not products_payload and not clients_payload and not deleted_categories_payload and not deleted_products_payload and not deleted_invoices_payload and not all_deleted_usernames and not payments_payload:
+            # Collect purchases to push to cloud
+            unsynced_purchases = list(Purchase.objects.filter(c_filter, is_deleted=False).exclude(notes__contains="[CLOUD_SYNCED]").prefetch_related("items").order_by("created_at")[:50])
+            deleted_purchases_payload = list(str(u) for u in Purchase.objects.filter(c_filter, is_deleted=True).values_list("purchase_uuid", flat=True))
+            purchases_payload = []
+            for p_rec in unsynced_purchases:
+                p_items_list = [
+                    {
+                        "product_sku": pi.item_sku,
+                        "item_name": pi.item_name,
+                        "unit": pi.unit,
+                        "unit_price": str(pi.unit_price),
+                        "quantity": str(pi.quantity),
+                        "tax_percent": str(pi.tax_percent),
+                        "tax_amount": str(pi.tax_amount),
+                        "total_price": str(pi.total_price),
+                    }
+                    for pi in p_rec.items.all()
+                ]
+                purchases_payload.append({
+                    "purchase_uuid": str(p_rec.purchase_uuid),
+                    "purchase_number": p_rec.purchase_number,
+                    "client_username": p_rec.client.username if p_rec.client else client_username,
+                    "supplier_name": p_rec.supplier_name,
+                    "supplier_company_name": p_rec.supplier_company_name,
+                    "contact_person": p_rec.contact_person,
+                    "gstin": p_rec.gstin,
+                    "mobile": p_rec.mobile,
+                    "email": p_rec.email,
+                    "billing_address": p_rec.billing_address,
+                    "state": p_rec.state,
+                    "state_code": p_rec.state_code,
+                    "invoice_number": p_rec.invoice_number,
+                    "purchase_date": p_rec.purchase_date.isoformat() if p_rec.purchase_date else "",
+                    "subtotal": str(p_rec.subtotal),
+                    "tax_amount": str(p_rec.tax_amount),
+                    "discount_amount": str(p_rec.discount_amount),
+                    "total_amount": str(p_rec.total_amount),
+                    "paid_amount": str(p_rec.paid_amount),
+                    "balance_amount": str(p_rec.balance_amount),
+                    "payment_method": p_rec.payment_method,
+                    "payment_status": p_rec.payment_status,
+                    "notes": p_rec.notes,
+                    "items": p_items_list,
+                })
+
+            if not invoices_payload and not purchases_payload and not deleted_purchases_payload and not customers_payload and not products_payload and not clients_payload and not deleted_categories_payload and not deleted_products_payload and not deleted_invoices_payload and not all_deleted_usernames and not payments_payload:
                 return
 
             push_data = {
@@ -377,6 +427,8 @@ class SyncManager:
                 "client_username": client_username,
                 "invoices": invoices_payload,
                 "deleted_invoices": deleted_invoices_payload,
+                "purchases": purchases_payload,
+                "deleted_purchases": deleted_purchases_payload,
                 "payments": payments_payload,
                 "products": products_payload,
                 "deleted_products": deleted_products_payload,
@@ -415,11 +467,27 @@ class SyncManager:
                     self.max_allowed_devices = int(result["max_allowed_devices"])
 
                 synced_uuids = result.get("synced_invoices", []) or result.get("synced_uuids", [])
+                inv_num_map = result.get("invoice_number_map", {}) or {}
                 if synced_uuids:
                     for inv in unsynced_invoices:
-                        if str(inv.invoice_uuid) in synced_uuids:
-                            inv.notes = (inv.notes + " [CLOUD_SYNCED]").strip()
-                            inv.save(update_fields=["notes"])
+                        uuid_s = str(inv.invoice_uuid)
+                        if uuid_s in synced_uuids:
+                            update_fields = ["notes"]
+                            mapped_num = inv_num_map.get(uuid_s)
+                            if mapped_num and mapped_num != inv.invoice_number:
+                                inv.invoice_number = mapped_num
+                                update_fields.append("invoice_number")
+                            if "[CLOUD_SYNCED]" not in (inv.notes or ""):
+                                inv.notes = ((inv.notes or "") + " [CLOUD_SYNCED]").strip()
+                            inv.save(update_fields=update_fields)
+
+                synced_purchases = result.get("synced_purchases", []) or []
+                if synced_purchases:
+                    for p_rec in unsynced_purchases:
+                        if str(p_rec.purchase_uuid) in synced_purchases:
+                            if "[CLOUD_SYNCED]" not in (p_rec.notes or ""):
+                                p_rec.notes = ((p_rec.notes or "") + " [CLOUD_SYNCED]").strip()
+                                p_rec.save(update_fields=["notes"])
             else:
                 err_detail = resp.text[:200]
                 self.last_error = f"Cloud Push Error (HTTP {resp.status_code}): {err_detail}"
@@ -834,12 +902,11 @@ class SyncManager:
                         if cust_phone:
                             c_match = Customer.objects.filter(phone=cust_phone).first()
 
+                        inv_is_gst = bool(inv_data.get("is_gst_bill", True))
+                        inv_is_empty = bool(inv_data.get("is_empty", False))
                         target_inv_num = inv_data.get("invoice_number")
                         if Invoice.objects.filter(invoice_number=target_inv_num).exclude(invoice_uuid=inv_uuid).exists():
-                            parts = str(target_inv_num).split("-")
-                            prefix = parts[0] if len(parts) > 0 and parts[0] in ["WEB", "POS"] else "WEB"
-                            date_str = parts[1] if len(parts) > 1 and parts[1].isdigit() else timezone.now().strftime("%Y%m%d")
-                            target_inv_num = Invoice.generate_invoice_number(prefix=prefix, date_str=date_str)
+                            target_inv_num = Invoice.generate_invoice_number(user=inv_owner_user, is_gst_bill=inv_is_gst)
 
                         new_inv = Invoice.objects.create(
                             invoice_uuid=inv_uuid,
@@ -858,37 +925,52 @@ class SyncManager:
                             balance_amount=Decimal(str(inv_data.get("balance_amount", "0.00"))),
                             payment_method=inv_data.get("payment_method", "Cash"),
                             payment_status=inv_data.get("payment_status", "Paid"),
+                            is_gst_bill=inv_is_gst,
+                            is_empty=inv_is_empty,
                             source=inv_data.get("source", "web_mobile"),
                             notes=(inv_data.get("notes", "") + " [CLOUD_SYNCED]").strip(),
                             created_at=inv_data.get("created_at"),
                         )
                         from billing.models import InvoiceItem
-                        for it_d in inv_data.get("items", []):
-                            sku = it_d.get("product_sku", "")
-                            prod_obj = Product.objects.filter(sku=sku).first() if sku else None
-                            InvoiceItem.objects.create(
-                                invoice=new_inv,
-                                product=prod_obj,
-                                product_name=it_d.get("product_name", ""),
-                                product_sku=sku,
-                                unit=it_d.get("unit", "KG"),
-                                unit_price=Decimal(str(it_d.get("unit_price", "0.00"))),
-                                quantity=Decimal(str(it_d.get("quantity", "1.00"))),
-                                tax_percent=Decimal(str(it_d.get("tax_percent", "0.00"))),
-                                tax_amount=Decimal(str(it_d.get("tax_amount", "0.00"))),
-                                discount_percent=Decimal(str(it_d.get("discount_percent", "0.00"))),
-                                total_price=Decimal(str(it_d.get("total_price", "0.00"))),
-                            )
+                        if not inv_is_empty:
+                            for it_d in inv_data.get("items", []):
+                                sku = it_d.get("product_sku", "")
+                                prod_obj = Product.objects.filter(sku=sku).first() if sku else None
+                                InvoiceItem.objects.create(
+                                    invoice=new_inv,
+                                    product=prod_obj,
+                                    product_name=it_d.get("product_name", ""),
+                                    product_sku=sku,
+                                    unit=it_d.get("unit", "KG"),
+                                    unit_price=Decimal(str(it_d.get("unit_price", "0.00"))),
+                                    quantity=Decimal(str(it_d.get("quantity", "1.00"))),
+                                    tax_percent=Decimal(str(it_d.get("tax_percent", "0.00"))),
+                                    tax_amount=Decimal(str(it_d.get("tax_amount", "0.00"))),
+                                    discount_percent=Decimal(str(it_d.get("discount_percent", "0.00"))),
+                                    total_price=Decimal(str(it_d.get("total_price", "0.00"))),
+                                )
                     else:
                         if inv_owner_user and not local_inv.client:
                             local_inv.client = inv_owner_user
+                        cloud_is_empty = bool(inv_data.get("is_empty", local_inv.is_empty))
+                        cloud_is_gst = bool(inv_data.get("is_gst_bill", local_inv.is_gst_bill))
                         updated_paid = Decimal(str(inv_data.get("paid_amount", local_inv.paid_amount)))
                         updated_grand = Decimal(str(inv_data.get("grand_total", local_inv.grand_total)))
-                        if (
+                        cloud_items = inv_data.get("items", [])
+                        needs_update = (
                             updated_paid != local_inv.paid_amount
                             or updated_grand != local_inv.grand_total
                             or inv_data.get("payment_status") != local_inv.payment_status
-                        ):
+                            or cloud_is_empty != local_inv.is_empty
+                            or cloud_is_gst != local_inv.is_gst_bill
+                            or len(cloud_items) != local_inv.items.count()
+                        )
+                        if needs_update:
+                            local_inv.is_empty = cloud_is_empty
+                            local_inv.is_gst_bill = cloud_is_gst
+                            local_inv.customer_name = inv_data.get("customer_name", local_inv.customer_name)
+                            local_inv.customer_phone = inv_data.get("customer_phone", local_inv.customer_phone)
+                            local_inv.customer_address = inv_data.get("customer_address", local_inv.customer_address)
                             local_inv.subtotal = Decimal(str(inv_data.get("subtotal", local_inv.subtotal)))
                             local_inv.discount_amount = Decimal(str(inv_data.get("discount_amount", local_inv.discount_amount)))
                             local_inv.tax_amount = Decimal(str(inv_data.get("tax_amount", local_inv.tax_amount)))
@@ -896,7 +978,116 @@ class SyncManager:
                             local_inv.paid_amount = updated_paid
                             local_inv.balance_amount = Decimal(str(inv_data.get("balance_amount", local_inv.balance_amount)))
                             local_inv.payment_status = inv_data.get("payment_status", local_inv.payment_status)
+                            if inv_data.get("created_at"):
+                                local_inv.created_at = inv_data.get("created_at")
+                            if cloud_is_empty:
+                                local_inv.items.all().delete()
+                            elif cloud_items:
+                                from billing.models import InvoiceItem
+                                local_inv.items.all().delete()
+                                for it_d in cloud_items:
+                                    sku = it_d.get("product_sku", "")
+                                    prod_obj = Product.objects.filter(sku=sku).first() if sku else None
+                                    InvoiceItem.objects.create(
+                                        invoice=local_inv,
+                                        product=prod_obj,
+                                        product_name=it_d.get("product_name", ""),
+                                        product_sku=sku,
+                                        unit=it_d.get("unit", "KG"),
+                                        unit_price=Decimal(str(it_d.get("unit_price", "0.00"))),
+                                        quantity=Decimal(str(it_d.get("quantity", "1.00"))),
+                                        tax_percent=Decimal(str(it_d.get("tax_percent", "0.00"))),
+                                        tax_amount=Decimal(str(it_d.get("tax_amount", "0.00"))),
+                                        discount_percent=Decimal(str(it_d.get("discount_percent", "0.00"))),
+                                        total_price=Decimal(str(it_d.get("total_price", "0.00"))),
+                                    )
                         local_inv.save()
+
+                # 6b. Synchronize Purchases & Purchase Items from Cloud
+                from billing.models import Purchase, PurchaseItem, Supplier
+                for del_p_uuid in data.get("deleted_purchases", []):
+                    if del_p_uuid:
+                        Purchase.objects.filter(purchase_uuid=del_p_uuid).update(is_deleted=True, deleted_at=timezone.now())
+
+                for p_data in data.get("purchases", []):
+                    p_uuid = p_data.get("purchase_uuid")
+                    if not p_uuid:
+                        continue
+                    p_owner = None
+                    p_uname = str(p_data.get("client_username", "") or "").strip()
+                    if p_uname:
+                        p_owner = User.objects.filter(username=p_uname).first()
+                    if not p_owner:
+                        p_owner = client_user
+
+                    sup_comp = str(p_data.get("supplier_company_name") or p_data.get("supplier_name") or "").strip()
+                    sup_obj = None
+                    if sup_comp:
+                        sup_q = Q(company_name__iexact=sup_comp)
+                        if p_owner:
+                            sup_q &= (Q(client=p_owner) | Q(client__isnull=True))
+                        sup_obj = Supplier.objects.filter(sup_q).first()
+                        if not sup_obj:
+                            sup_obj = Supplier.objects.create(
+                                client=p_owner,
+                                company_name=sup_comp,
+                                contact_person=p_data.get("contact_person", ""),
+                                gstin=p_data.get("gstin", ""),
+                                mobile=p_data.get("mobile", ""),
+                                email=p_data.get("email", ""),
+                                billing_address=p_data.get("billing_address", ""),
+                                state=p_data.get("state", "Tamil Nadu") or "Tamil Nadu",
+                                state_code=p_data.get("state_code", "33") or "33",
+                            )
+
+                    local_p = Purchase.objects.filter(purchase_uuid=p_uuid).first()
+                    p_num = p_data.get("purchase_number")
+                    if not local_p:
+                        if p_num and Purchase.objects.filter(purchase_number=p_num).exists():
+                            p_num = Purchase.generate_purchase_number(user=p_owner)
+                        local_p = Purchase(purchase_uuid=p_uuid, purchase_number=p_num or Purchase.generate_purchase_number(user=p_owner), client=p_owner)
+                    local_p.supplier = sup_obj or local_p.supplier
+                    local_p.supplier_name = p_data.get("supplier_name") or sup_comp or "Vendor"
+                    local_p.supplier_company_name = sup_comp
+                    local_p.contact_person = p_data.get("contact_person", "")
+                    local_p.gstin = p_data.get("gstin", "")
+                    local_p.mobile = p_data.get("mobile", "")
+                    local_p.email = p_data.get("email", "")
+                    local_p.billing_address = p_data.get("billing_address", "")
+                    local_p.state = p_data.get("state", "Tamil Nadu") or "Tamil Nadu"
+                    local_p.state_code = p_data.get("state_code", "33") or "33"
+                    local_p.invoice_number = p_data.get("invoice_number", "")
+                    if p_data.get("purchase_date"):
+                        local_p.purchase_date = p_data.get("purchase_date")
+                    local_p.subtotal = Decimal(str(p_data.get("subtotal", "0.00")))
+                    local_p.tax_amount = Decimal(str(p_data.get("tax_amount", "0.00")))
+                    local_p.discount_amount = Decimal(str(p_data.get("discount_amount", "0.00")))
+                    local_p.total_amount = Decimal(str(p_data.get("total_amount", "0.00")))
+                    local_p.paid_amount = Decimal(str(p_data.get("paid_amount", "0.00")))
+                    local_p.payment_method = p_data.get("payment_method", "Cash")
+                    local_p.payment_status = p_data.get("payment_status", "Paid")
+                    local_p.notes = (str(p_data.get("notes", "") or "") + " [CLOUD_SYNCED]").strip()
+                    local_p.is_deleted = False
+                    local_p.save()
+
+                    p_items = p_data.get("items", [])
+                    if p_items:
+                        local_p.items.all().delete()
+                        for pi in p_items:
+                            sku = str(pi.get("product_sku", "") or "").strip()
+                            pi_prod = Product.objects.filter(sku=sku).first() if sku else None
+                            PurchaseItem.objects.create(
+                                purchase=local_p,
+                                product=pi_prod,
+                                item_name=pi.get("item_name", ""),
+                                item_sku=sku,
+                                unit=pi.get("unit", "KG"),
+                                unit_price=Decimal(str(pi.get("unit_price", "0.00"))),
+                                quantity=Decimal(str(pi.get("quantity", "1.00"))),
+                                tax_percent=Decimal(str(pi.get("tax_percent", "0.00"))),
+                                tax_amount=Decimal(str(pi.get("tax_amount", "0.00"))),
+                                total_price=Decimal(str(pi.get("total_price", "0.00"))),
+                            )
 
                 # 7. Synchronize Customer Deletions
                 is_admin_user = client_user and (client_user.is_superuser or (hasattr(client_user, "profile") and client_user.profile.role == "admin"))

@@ -122,20 +122,9 @@ def is_desktop_environment(request=None):
 
 def check_internet_connection(server_url=None, timeout=3.5):
     """
-    Checks if active internet connection is available to reach cloud server or DNS.
-    Mandatory for first-time device registration in desktop app.
+    Checks if active internet connection is available via public DNS (used only for new-device OTP email).
     """
-    import requests
-    # 1. Try pinging cloud server
-    url = (server_url or os.getenv("CLOUD_SERVER_URL", "https://billing-software-production-d0f2.up.railway.app")).rstrip("/")
-    try:
-        resp = requests.get(f"{url}/api/health/", timeout=timeout)
-        if resp.status_code == 200:
-            return True, "Cloud server reached"
-    except Exception:
-        pass
-
-    # 2. Try reliable public DNS socket check (Google DNS 8.8.8.8 / Cloudflare 1.1.1.1)
+    # Try reliable public DNS socket check (Google DNS 8.8.8.8 / Cloudflare 1.1.1.1)
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(timeout)

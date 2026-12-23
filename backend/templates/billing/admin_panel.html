@@ -23,6 +23,10 @@
             <i class="fa-solid fa-cash-register"></i>
             <span>POS Billing (பில்லிங்)</span>
         </a>
+        <a href="{% url 'billing:admin_backup_database' %}?download=1" class="btn btn-outline-success d-flex align-items-center gap-2 shadow-sm" title="Create and download offline SQLite database backup">
+            <i class="fa-solid fa-database text-success"></i>
+            <span>Backup SQLite DB (தரவுத்தள காப்பு)</span>
+        </a>
         <a href="{% url 'billing:admin_download_all_data' %}" class="btn btn-outline-success d-flex align-items-center gap-2 shadow-sm" title="Download complete database backup (JSON)">
             <i class="fa-solid fa-cloud-arrow-down text-success"></i>
             <span>Download All Data (முழு தரவு)</span>
@@ -84,11 +88,6 @@
     <li class="nav-item" role="presentation">
         <button class="nav-link px-4 py-2 fw-semibold rounded-3" id="company-tab" data-bs-toggle="pill" data-bs-target="#company-pane" type="button" role="tab">
             <i class="fa-solid fa-store me-2 text-warning"></i> Company & Branding
-        </button>
-    </li>
-    <li class="nav-item" role="presentation">
-        <button class="nav-link px-4 py-2 fw-semibold rounded-3" id="updates-tab" data-bs-toggle="pill" data-bs-target="#updates-pane" type="button" role="tab">
-            <i class="fa-solid fa-cloud-arrow-up me-2 text-primary"></i> Software Updates ({{ software_updates.count }})
         </button>
     </li>
 </ul>
@@ -835,6 +834,48 @@
     <!-- TAB 3: ACTIVE DEVICE SESSIONS & HARDWARE REGISTRY -->
     <!-- ========================================== -->
     <div class="tab-pane fade" id="devices-pane" role="tabpanel">
+        <!-- CONNECT OTP EMAIL (GMAIL SMTP) -->
+        <div class="card border-0 shadow-sm rounded-4 p-3 p-lg-4 mb-4 {% if smtp_connected %}bg-success-subtle border border-success{% else %}bg-light border{% endif %}">
+            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2 mb-3">
+                <div>
+                    <h5 class="fw-bold mb-1 text-dark">
+                        <i class="fa-solid fa-envelope-circle-check text-primary me-2"></i> OTP Email Connection (Gmail SMTP)
+                    </h5>
+                    <p class="text-secondary small mb-0">
+                        All new-device OTPs are sent only from Sender Email to Receiver Email (max 5 requests/day per client, never sent to client emails).
+                    </p>
+                </div>
+                {% if smtp_connected %}
+                <span class="badge bg-success text-white px-3 py-2 fw-bold">Connected</span>
+                {% else %}
+                <span class="badge bg-danger text-white px-3 py-2 fw-bold">Not Connected (App Password Needed)</span>
+                {% endif %}
+            </div>
+            <form method="POST" action="{% url 'billing:admin_save_smtp_settings' %}" class="row g-2 align-items-end">
+                {% csrf_token %}
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold mb-1">Sender Gmail ID</label>
+                    <input type="email" name="sender_email" class="form-control form-control-sm" value="{{ smtp_sender }}" required>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold mb-1">Receiver Admin Email ID</label>
+                    <input type="email" name="receiver_email" class="form-control form-control-sm" value="{{ smtp_receiver }}" required>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label small fw-bold mb-1">16-Digit Google App Password</label>
+                    <input type="password" name="app_password" class="form-control form-control-sm" placeholder="{% if smtp_connected %}•••••••••••• (Saved){% else %}Paste 16-char App Password{% endif %}">
+                </div>
+                <div class="col-md-3 d-flex gap-2">
+                    <button type="submit" name="action" value="save" class="btn btn-primary btn-sm fw-bold flex-fill">
+                        <i class="fa-solid fa-floppy-disk me-1"></i> Connect / Save
+                    </button>
+                    <button type="submit" name="action" value="test" class="btn btn-outline-success btn-sm fw-bold">
+                        <i class="fa-solid fa-paper-plane me-1"></i> Test
+                    </button>
+                </div>
+            </form>
+        </div>
+
         <!-- 0. PENDING NEW SYSTEM ACTIVATION OTPS -->
         {% if pending_device_otps %}
         <div class="card border-0 shadow-sm rounded-4 bg-warning-subtle border border-warning p-3 p-lg-4 mb-4">
@@ -882,14 +923,9 @@
                                 {% endif %}
                             </td>
                             <td>
-                                <div class="d-flex align-items-center gap-2">
-                                    <span class="font-monospace fs-5 fw-bold text-primary bg-primary-subtle px-3 py-1 rounded border border-primary-subtle" style="letter-spacing: 3px;" id="otpText{{ d.id }}">
-                                        {{ d.otp_code }}
-                                    </span>
-                                    <button type="button" class="btn btn-sm btn-outline-secondary" onclick="navigator.clipboard.writeText('{{ d.otp_code }}'); this.innerHTML='<i class=\'fa-solid fa-check\'></i> Copied!'; setTimeout(() => this.innerHTML='<i class=\'fa-regular fa-copy\'></i>', 2000);" title="Copy 6-digit OTP">
-                                        <i class="fa-regular fa-copy"></i>
-                                    </button>
-                                </div>
+                                <span class="badge bg-warning-subtle text-dark border border-warning px-3 py-2 fw-bold font-monospace">
+                                    <i class="fa-solid fa-shield-halved text-warning me-1"></i>Sent to Email
+                                </span>
                             </td>
                             <td>
                                 <span class="font-monospace small text-secondary bg-light px-2 py-1 rounded border">
@@ -908,17 +944,17 @@
                             <td class="small text-muted">{{ d.otp_created_at|timesince }} ago</td>
                             <td class="text-end">
                                 <div class="d-flex justify-content-end gap-2 flex-wrap">
-                                    <!-- Send OTP via WhatsApp Button (Admin: 9384098304) -->
-                                    <a href="https://api.whatsapp.com/send?phone={% if d.user.profile.phone %}{{ d.user.profile.phone|cut:' '|cut:'-'|cut:'+' }}{% else %}9384098304{% endif %}&text=Hello%20{{ d.user.username|urlencode }},%20your%20MathanHub%20SmartBilling%20POS%20Activation%20OTP%20is%20*{{ d.otp_code }}*.%20Authorized%20by%20Administrator%20(+91%209384098304)."
-                                       target="_blank"
-                                       class="btn btn-sm btn-success fw-bold px-2 py-1 shadow-sm d-inline-flex align-items-center gap-1"
-                                       title="Send OTP directly to Client's registered WhatsApp (Admin: 9384098304)">
-                                        <i class="fa-brands fa-whatsapp fa-lg"></i> Send OTP
-                                    </a>
+                                    <!-- Send OTP Email Button -->
+                                    <form method="post" action="{% url 'billing:admin_send_device_otp_email' d.id %}">
+                                        {% csrf_token %}
+                                        <button type="submit" class="btn btn-sm btn-outline-primary fw-bold px-2 py-1 shadow-sm d-inline-flex align-items-center gap-1" title="Dispatch OTP email to mathan9361@gmail.com">
+                                            <i class="fa-solid fa-envelope"></i> Send Email
+                                        </button>
+                                    </form>
                                     <!-- Accept Button (Approve Client EXE) -->
                                     <form method="post" action="{% url 'billing:admin_approve_device_otp' d.id %}">
                                         {% csrf_token %}
-                                        <button type="submit" class="btn btn-sm btn-primary fw-bold px-3 shadow-sm d-inline-flex align-items-center gap-1" title="Accept and authorize client EXE system">
+                                        <button type="submit" class="btn btn-sm btn-success fw-bold px-3 shadow-sm d-inline-flex align-items-center gap-1" title="Accept and authorize client EXE system">
                                             <i class="fa-solid fa-circle-check"></i> Accept
                                         </button>
                                     </form>
@@ -1266,101 +1302,124 @@
                         <i class="fa-solid fa-address-book me-1"></i> Manage Customers Directory
                     </a>
                 </div>
-            </div>
-        </div>
-    </div>
 
-    <!-- ========================================== -->
-    <!-- TAB 6: SOFTWARE UPDATES MANAGEMENT        -->
-    <!-- ========================================== -->
-    <div class="tab-pane fade" id="updates-pane" role="tabpanel">
-        <div class="card border-0 shadow-sm rounded-4 bg-white p-3 p-lg-4 mb-4">
-            <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3 mb-4">
-                <div>
-                    <h5 class="fw-bold mb-1 text-dark">
-                        <i class="fa-solid fa-cloud-arrow-up text-primary me-2"></i> Software Updates & Releases
-                    </h5>
-                    <p class="text-muted small mb-0">
-                        Publish new software releases to all client applications. Client devices will see an Update notification at the bottom of their screen without disrupting active billing.
+                <!-- Administrator Credentials & Password Security Card -->
+                <div class="card border-0 shadow-sm rounded-4 bg-white p-3 p-lg-4 border-start border-4 border-primary mb-3">
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <i class="fa-solid fa-user-shield fs-4 text-primary"></i>
+                        <h6 class="fw-bold mb-0 text-dark">Administrator Security (நிர்வாகி பாதுகாப்பு)</h6>
+                    </div>
+                    <p class="text-muted small mb-3">
+                        Securely update your administrator username and password. Passwords are encrypted with PBKDF2 SHA256 password hashing.
                     </p>
-                </div>
-                <button type="button" class="btn btn-primary-custom d-flex align-items-center gap-2" data-bs-toggle="modal" data-bs-target="#publishUpdateModal">
-                    <i class="fa-solid fa-plus-circle"></i>
-                    <span>Publish New Version</span>
-                </button>
-            </div>
-
-            {% if software_updates %}
-                <div class="list-group list-group-flush gap-3">
-                    {% for up in software_updates %}
-                        <div class="list-group-item bg-light rounded-4 border p-4 shadow-sm">
-                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-                                <div class="d-flex align-items-center gap-2">
-                                    <span class="badge text-white fw-bold px-3 py-2 fs-6" style="background: #4f46e5;">{{ up.version }}</span>
-                                    <h6 class="fw-bold text-dark mb-0 fs-6">{{ up.title }}</h6>
-                                </div>
-                                <div class="d-flex align-items-center gap-2">
-                                    {% if up.is_published %}
-                                        <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-3 py-1">Active / Published</span>
-                                    {% else %}
-                                        <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle rounded-pill px-3 py-1">Draft</span>
-                                    {% endif %}
-                                    <small class="text-muted">{{ up.created_at|date:"d M Y, h:i A" }}</small>
-                                </div>
-                            </div>
-                            {% if up.release_notes %}
-                                <div class="bg-white p-3 rounded-3 border small text-secondary mt-2" style="white-space: pre-line;">
-                                    {{ up.release_notes }}
-                                </div>
-                            {% endif %}
+                    <form method="post" action="{% url 'billing:admin_change_credentials' %}">
+                        {% csrf_token %}
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">Admin Username</label>
+                            <input type="text" name="admin_username" class="form-control form-control-sm" value="{{ request.user.username }}" required>
                         </div>
-                    {% endfor %}
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">New Password</label>
+                            <input type="password" name="new_password" class="form-control form-control-sm" placeholder="Min. 6 characters">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">Confirm New Password</label>
+                            <input type="password" name="confirm_password" class="form-control form-control-sm" placeholder="Re-enter new password">
+                        </div>
+                        <div class="p-2 mb-3 bg-light rounded-3 small text-muted">
+                            <i class="fa-solid fa-envelope text-primary me-1"></i> OTP Email: <strong>mathan9361m@gmail.com</strong>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100 btn-sm fw-bold">
+                            <i class="fa-solid fa-key me-1"></i> Update Admin Credentials
+                        </button>
+                    </form>
                 </div>
-            {% else %}
-                <div class="text-center py-5 text-muted">
-                    <i class="fa-solid fa-cloud-arrow-up fa-3x text-secondary opacity-50 mb-3"></i>
-                    <p class="fw-semibold mb-1">No software updates published yet.</p>
-                    <small>Click "Publish New Version" above to notify client shops of updates.</small>
-                </div>
-            {% endif %}
-        </div>
-    </div>
-</div>
 
-<!-- Modal: Publish Software Update -->
-<div class="modal fade" id="publishUpdateModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content rounded-4 border-0 shadow">
-            <div class="modal-header bg-light rounded-top-4">
-                <h6 class="modal-title fw-bold">
-                    <i class="fa-solid fa-cloud-arrow-up text-primary me-2"></i> Publish Software Update
-                </h6>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-            </div>
-            <form method="post" action="{% url 'billing:admin_publish_software_update' %}">
-                {% csrf_token %}
-                <div class="modal-body p-4">
-                    <p class="small text-muted mb-3">
-                        Publish an update version for all connected client terminals. Clients will see a non-disruptive update notification at the bottom of their screen.
+                <!-- Single-Client Login Lock Card -->
+                <div class="card border-0 shadow-sm rounded-4 bg-white p-3 p-lg-4 border-start border-4 border-warning">
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <i class="fa-solid fa-lock fs-4 text-warning"></i>
+                        <h6 class="fw-bold mb-0 text-dark">Single-Client Login Lock</h6>
+                    </div>
+                    <p class="text-muted small mb-2">
+                        Restrict this software/domain so <strong>only one selected client</strong> (plus Admin) can log in. All other client logins will be blocked.
                     </p>
-                    <div class="mb-3">
-                        <label class="form-label small fw-semibold">Version Number *</label>
-                        <input type="text" name="version" class="form-control rounded-3 font-monospace" required>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-semibold">Update Title / Summary *</label>
-                        <input type="text" name="title" class="form-control rounded-3" required>
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-semibold">Release Notes / Changelog</label>
-                        <textarea name="release_notes" rows="4" class="form-control rounded-3"></textarea>
-                    </div>
+                    {% if company.locked_client_username %}
+                        <div class="alert alert-warning py-2 px-3 small fw-semibold mb-3">
+                            <i class="fa-solid fa-shield-halved me-1"></i> Locked to: <strong>{{ company.locked_client_username }}</strong>
+                        </div>
+                    {% else %}
+                        <div class="alert alert-light border py-2 px-3 small text-muted mb-3">
+                            <i class="fa-solid fa-unlock me-1 text-success"></i> Currently unlocked (all active clients allowed)
+                        </div>
+                    {% endif %}
+                    <form method="post" action="{% url 'billing:admin_lock_client_login' %}">
+                        {% csrf_token %}
+                        <div class="mb-3">
+                            <label class="form-label small fw-semibold">Allowed Client Account</label>
+                            <select name="locked_client_username" class="form-select form-select-sm">
+                                <option value="">-- Unlocked (Allow All Clients) --</option>
+                                {% for c in clients %}
+                                    <option value="{{ c.username }}" {% if company.locked_client_username == c.username %}selected{% endif %}>
+                                        {{ c.username }}{% if c.profile.shop_name %} ({{ c.profile.shop_name }}){% endif %}
+                                    </option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <button type="submit" class="btn btn-warning w-100 btn-sm fw-bold text-dark">
+                            <i class="fa-solid fa-lock me-1"></i> Save Client Login Lock
+                        </button>
+                    </form>
                 </div>
-                <div class="modal-footer bg-light rounded-bottom-4">
-                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-primary-custom btn-sm">Publish to Clients</button>
+
+                <!-- Local Database Backup & Restore Card -->
+                <div class="card border-0 shadow-sm rounded-4 bg-white p-3 p-lg-4 border-start border-4 border-success">
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <i class="fa-solid fa-database fs-4 text-success"></i>
+                        <h6 class="fw-bold mb-0 text-dark">Database Backup & Restore (தரவுத்தள காப்பு & மீட்டமை)</h6>
+                    </div>
+                    <p class="text-muted small mb-3">
+                        Create instant offline backups of your live SQLite billing database or restore from a previously saved backup file.
+                    </p>
+                    
+                    <!-- Backup Download Button -->
+                    <div class="mb-3">
+                        <a href="{% url 'billing:admin_backup_database' %}?download=1" class="btn btn-success w-100 btn-sm fw-bold d-flex align-items-center justify-content-center gap-2 shadow-sm">
+                            <i class="fa-solid fa-download"></i>
+                            <span>Create & Download Backup</span>
+                        </a>
+                    </div>
+
+                    <hr class="my-3">
+
+                    <!-- Restore Form -->
+                    <form method="post" action="{% url 'billing:admin_restore_database' %}" enctype="multipart/form-data" onsubmit="return confirm('WARNING: Restoring will safely replace the current database with your uploaded backup. A safety backup of your existing database will be created automatically before restoring. Do you want to proceed?');">
+                        {% csrf_token %}
+                        <div class="mb-2">
+                            <label class="form-label small fw-semibold">Restore from .sqlite3 Backup File</label>
+                            <input type="file" name="backup_file" class="form-control form-control-sm" accept=".sqlite3,.db" required>
+                        </div>
+                        <button type="submit" class="btn btn-outline-danger w-100 btn-sm fw-bold d-flex align-items-center justify-content-center gap-2">
+                            <i class="fa-solid fa-rotate-left"></i>
+                            <span>Restore Database</span>
+                        </button>
+                    </form>
+
+                    {% if existing_backups %}
+                    <div class="mt-3 pt-2 border-top">
+                        <label class="form-label small fw-semibold text-muted mb-1"><i class="fa-solid fa-clock-rotate-left me-1"></i>Available Local Backups:</label>
+                        <div class="list-group list-group-flush small" style="max-height: 120px; overflow-y: auto;">
+                            {% for bkp in existing_backups %}
+                            <div class="list-group-item px-1 py-1 d-flex justify-content-between align-items-center bg-transparent border-0 border-bottom">
+                                <span class="text-truncate font-monospace" style="max-width: 170px; font-size: 11px;" title="{{ bkp.name }}">{{ bkp.name }}</span>
+                                <span class="badge bg-light text-secondary border">{{ bkp.size_mb }} MB</span>
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% endif %}
                 </div>
-            </form>
+            </div>
         </div>
     </div>
 </div>

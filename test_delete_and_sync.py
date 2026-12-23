@@ -46,8 +46,14 @@ def run_tests():
 
     cust, _ = Customer.objects.get_or_create(
         phone="9876599999",
-        defaults={"name": "Test Delete Customer"}
+        defaults={"name": "Test Delete Customer", "client": user}
     )
+    if not cust.client:
+        cust.client = user
+        cust.save()
+    if cust.is_deleted:
+        cust.is_deleted = False
+        cust.save()
 
     # 3. Create an invoice
     inv = Invoice.objects.create(
@@ -83,7 +89,8 @@ def run_tests():
     
     resp = invoice_delete(req, inv.id)
     assert resp.status_code == 302, f"Expected 302, got {resp.status_code}"
-    assert not Invoice.objects.filter(pk=inv.id).exists(), "Invoice was not deleted!"
+    assert not Invoice.objects.filter(pk=inv.id, is_deleted=False).exists(), "Invoice was not deleted!"
+    assert Invoice.objects.filter(pk=inv.id, is_deleted=True).exists(), "Invoice not moved to recycle bin!"
     
     prod.refresh_from_db()
     assert prod.stock_quantity == initial_stock, f"Expected stock {initial_stock}, got {prod.stock_quantity}"
@@ -97,12 +104,14 @@ def run_tests():
     setattr(req, "_messages", FallbackStorage(req))
     resp = customer_delete(req, cust.id)
     assert resp.status_code == 302, f"Expected 302, got {resp.status_code}"
-    assert not Customer.objects.filter(pk=cust.id).exists(), "Customer was not deleted!"
+    assert not Customer.objects.filter(pk=cust.id, is_deleted=False).exists(), "Customer was not deleted!"
+    assert Customer.objects.filter(pk=cust.id, is_deleted=True).exists(), "Customer not moved to recycle bin!"
     print(f"[3] Verified customer_delete: Customer '{cust.name}' deleted by client successfully [OK]")
 
     # 6. Test SyncPullView returns active UUIDs
     pull_view = SyncPullView.as_view()
-    req = rf.get("/api/sync/pull/")
+    req = rf.get(f"/api/sync/pull/?client_username={user.username}")
+    req.user = user
     resp = pull_view(req)
     assert resp.status_code == 200
     data = resp.data
@@ -124,7 +133,7 @@ def run_tests():
     setattr(req, "_messages", FallbackStorage(req))
     resp = client_delete_data(req)
     assert resp.status_code == 302
-    assert not Invoice.objects.filter(pk=inv_single.id).exists(), "Single date delete failed!"
+    assert not Invoice.objects.filter(pk=inv_single.id, is_deleted=False).exists(), "Single date delete failed!"
     print(f"[5] Verified client_delete_data 'single_date': Bill deleted for date {today_str} [OK]")
 
     # 8. Test client_delete_data with date_range
@@ -140,7 +149,7 @@ def run_tests():
     setattr(req, "_messages", FallbackStorage(req))
     resp = client_delete_data(req)
     assert resp.status_code == 302
-    assert not Invoice.objects.filter(pk=inv_range.id).exists(), "Date range delete failed!"
+    assert not Invoice.objects.filter(pk=inv_range.id, is_deleted=False).exists(), "Date range delete failed!"
     print(f"[6] Verified client_delete_data 'date_range': Bills deleted between dates [OK]")
 
     # 9. Test client_delete_data with all_invoices
@@ -156,7 +165,7 @@ def run_tests():
     setattr(req, "_messages", FallbackStorage(req))
     resp = client_delete_data(req)
     assert resp.status_code == 302
-    assert not Invoice.objects.filter(pk=inv2.id).exists(), "All invoices delete failed!"
+    assert not Invoice.objects.filter(pk=inv2.id, is_deleted=False).exists(), "All invoices delete failed!"
     print(f"[7] Verified client_delete_data 'all_invoices': Store bills purged cleanly [OK]")
 
     # 10. Test client_delete_data with wipe_all
@@ -174,8 +183,8 @@ def run_tests():
     setattr(req, "_messages", FallbackStorage(req))
     resp = client_delete_data(req)
     assert resp.status_code == 302
-    assert not Invoice.objects.filter(pk=inv_wipe.id).exists(), "Wipe all invoice failed!"
-    assert not Customer.objects.filter(pk=cust_wipe.id).exists(), "Wipe all customer failed!"
+    assert not Invoice.objects.filter(pk=inv_wipe.id, is_deleted=False).exists(), "Wipe all invoice failed!"
+    assert not Customer.objects.filter(pk=cust_wipe.id, is_deleted=False).exists(), "Wipe all customer failed!"
     print(f"[8] Verified client_delete_data 'wipe_all': Complete store wipe successful [OK]")
 
     # Cleanup test user and product

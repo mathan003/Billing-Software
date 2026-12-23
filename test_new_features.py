@@ -40,7 +40,7 @@ def run_tests():
 
     # 4. Dashboard Metrics Test
     print("\n[4] Testing Dashboard Metrics (Today Sales, Total Buy, Customer Paid, Pending Due)...")
-    dash_resp = client.get("/")
+    dash_resp = client.get("/", follow=True)
     assert dash_resp.status_code == 200
     html = dash_resp.content.decode("utf-8")
     assert "TODAY'S SALES" in html
@@ -78,7 +78,7 @@ def run_tests():
 
     # 6. Quick Bill Test (KG, Pack, Box) + Print & Save
     print("\n[6] Testing Quick Bill Creation (Select Product, Unit, Quantity, Print & Save)...")
-    prod = Product.objects.filter(is_active=True).first()
+    prod = Product.objects.filter(is_active=True, stock_quantity__gte=5).first()
     quick_resp = client.post("/quick-bill/", {
         "customer_id": cust.id,
         "product_id": prod.id,

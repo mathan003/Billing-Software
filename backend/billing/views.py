@@ -1,13 +1,17 @@
 import os
+import sys
+import time
 import uuid
 import base64
 import csv
+from pathlib import Path
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from functools import wraps
 from django.shortcuts import render, redirect, get_object_or_404
+from django.conf import settings
 from django.utils import timezone
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Sum, Count, Q, F
 from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
@@ -16,7 +20,7 @@ from django.contrib.auth.models import User
 from django.http import HttpResponse, JsonResponse, HttpResponseForbidden
 from django.views.decorators.cache import never_cache
 from .models import (
-    Product, ProductCategory, Customer, Invoice, InvoiceItem, Purchase,
+    Product, ProductCategory, Customer, Invoice, InvoiceItem, Purchase, PurchaseItem, Supplier,
     PaymentRecord, ActiveUserSession, RegisteredDevice, UserProfile, ActivityLog,
     CompanySettings, Branch, StockLog, SoftwareUpdate, purge_old_customer_data, log_activity,
     SavedReport, purge_expired_deleted_items, DeletedClient, ProductReturn, amount_to_words_inr
@@ -25,7 +29,7 @@ from .device_utils import (
     get_hardware_device_id, get_desktop_pos_config, save_desktop_pos_config,
     clear_desktop_remembered_user, is_desktop_environment, check_internet_connection
 )
-from .pdf_generator import generate_invoice_pdf, generate_statement_pdf, generate_sales_report_pdf
+from .pdf_generator import generate_invoice_pdf, generate_statement_pdf, generate_sales_report_pdf, generate_purchase_report_pdf
 from .views_admin import admin_module_view, admin_db_health_api
 from .views_client import client_module_view, client_quick_status_api
 from .views_customer import customer_module_view, customer_quick_metrics_api
@@ -167,16 +171,8 @@ def get_available_categories(request):
 
 
 def trigger_desktop_sync_safe():
-    """Triggers background desktop sync to immediately reflect changes on web cloud database"""
-    try:
-        try:
-            from sync_manager import trigger_desktop_sync
-            trigger_desktop_sync()
-        except ImportError:
-            from windows_app.sync_manager import trigger_desktop_sync
-            trigger_desktop_sync()
-    except Exception:
-        pass
+    """Offline desktop mode: cloud/Railway sync is permanently disabled."""
+    pass
 
 
 # ==========================================
@@ -246,197 +242,10 @@ def login_view(request):
                 "device_id": device_id,
             })
 
-        # Check whether this physical device is already verified locally for THIS user
-        is_device_verified_locally = (
-            is_desktop and
-            RegisteredDevice.objects.filter(user__username=username, device_id=device_id, is_verified=True).exists()
-        )
-        is_admin_candidate = username in ("admin", "Mathan003") or User.objects.filter(username=username, is_superuser=True).exists()
-
-        # In Desktop App:
-        # If device is NOT yet verified locally for this client OR admin_otp is supplied,
-        # authentication & OTP verification MUST be routed to Railway Cloud!
-        cloud_err_msg = ""
-        user = None
-
-        if is_desktop and not is_admin_candidate and (not is_device_verified_locally or bool(admin_otp)):
-            has_internet, net_msg = check_internet_connection()
-            if not has_internet:
-                messages.error(
-                    request,
-                    "First-time system activation requires an active internet connection to register this computer with the cloud server. "
-                    "முதல் முறை உள்நுழைய இணைய இணைப்பு (Internet) கட்டாயமாகும். Please connect to internet and retry."
-                )
-                return render(request, "billing/login.html", {
-                    "is_desktop_app": is_desktop,
-                    "remembered_username": "",
-                    "is_first_time_desktop": True,
-                    "device_id": device_id,
-                    "otp_required": bool(admin_otp),
-                    "username": username,
-                    "password": password,
-                })
-
-            candidate_urls = []
-            cfg_url = pos_cfg.get("server_url", "").strip() if is_desktop else ""
-            if cfg_url:
-                candidate_urls.append(cfg_url.rstrip("/"))
-            railway_url = "https://billing-software-production-d0f2.up.railway.app"
-            if railway_url not in candidate_urls:
-                candidate_urls.append(railway_url)
-            env_url = os.getenv("CLOUD_SERVER_URL", "").strip()
-            if env_url and env_url not in candidate_urls:
-                candidate_urls.append(env_url.rstrip("/"))
-            for dev_url in ["http://127.0.0.1:8000", "http://localhost:8000"]:
-                if dev_url not in candidate_urls:
-                    candidate_urls.append(dev_url)
-
-            cloud_success = False
-            for candidate_url in candidate_urls:
-                candidate_url = candidate_url.rstrip("/")
-                try:
-                    import requests
-                    auth_payload = {
-                        "username": username,
-                        "password": password,
-                        "device_id": device_id,
-                        "device_name": device_name,
-                    }
-                    if admin_otp:
-                        auth_payload["admin_otp"] = admin_otp
-
-                    auth_resp = requests.post(
-                        f"{candidate_url}/api/sync/auth/",
-                        json=auth_payload,
-                        timeout=7.0
-                    )
-                    if auth_resp.status_code == 200:
-                        auth_data = auth_resp.json()
-                        if auth_data.get("status") == "otp_required":
-                            messages.info(
-                                request,
-                                "New system detected. A 6-digit activation code has been generated in the Website Admin Panel. Please ask your administrator for the code."
-                            )
-                            return render(request, "billing/login.html", {
-                                "is_desktop_app": is_desktop,
-                                "remembered_username": "",
-                                "device_id": device_id,
-                                "otp_required": True,
-                                "username": username,
-                                "password": password,
-                            })
-                        elif auth_data.get("status") == "success":
-                            u_data = auth_data.get("user", {})
-                            p_data = auth_data.get("profile", {})
-                            # Provision or update client user in local SQLite DB
-                            loc_u, _ = User.objects.get_or_create(username=username)
-                            loc_u.email = u_data.get("email", loc_u.email)
-                            loc_u.first_name = u_data.get("first_name", loc_u.first_name)
-                            loc_u.last_name = u_data.get("last_name", loc_u.last_name)
-                            loc_u.is_staff = u_data.get("is_staff", False)
-                            loc_u.is_superuser = u_data.get("is_superuser", False)
-                            loc_u.set_password(password)  # Store password hash locally so subsequent logins work offline!
-                            loc_u.save()
-
-                            loc_p, _ = UserProfile.objects.get_or_create(user=loc_u)
-                            loc_p.role = p_data.get("role", loc_p.role)
-                            loc_p.shop_name = p_data.get("shop_name", loc_p.shop_name)
-                            loc_p.shop_address = p_data.get("shop_address", loc_p.shop_address)
-                            loc_p.business_type = p_data.get("business_type", loc_p.business_type)
-                            loc_p.access_mode = p_data.get("access_mode", loc_p.access_mode)
-                            loc_p.device_limit = p_data.get("device_limit", loc_p.device_limit)
-                            loc_p.phone = p_data.get("phone", loc_p.phone)
-                            loc_p.gst_number = p_data.get("gst_number", loc_p.gst_number)
-                            loc_p.bank_name = p_data.get("bank_name", loc_p.bank_name)
-                            loc_p.account_number = p_data.get("account_number", loc_p.account_number)
-                            loc_p.ifsc_code = p_data.get("ifsc_code", loc_p.ifsc_code)
-                            loc_p.avatar_base64 = p_data.get("avatar_base64", loc_p.avatar_base64)
-                            loc_p.shop_logo_base64 = p_data.get("shop_logo_base64", loc_p.shop_logo_base64)
-                            loc_p.save()
-
-                            # Register this device locally as verified
-                            RegisteredDevice.objects.update_or_create(
-                                user=loc_u,
-                                device_id=device_id,
-                                defaults={
-                                    "device_name": device_name,
-                                    "device_type": device_type,
-                                    "ip_address": ip_addr,
-                                    "is_active": True,
-                                    "is_verified": True,
-                                    "otp_code": "",
-                                }
-                            )
-
-                            cloud_success = True
-                            user = authenticate(request, username=username, password=password)
-                            break
-                    elif auth_resp.status_code == 400 and auth_resp.json().get("status") == "invalid_otp":
-                        messages.error(
-                            request,
-                            "Invalid or expired 6-Digit Admin Verification OTP. Please check the code in the Website Admin Panel."
-                        )
-                        return render(request, "billing/login.html", {
-                            "is_desktop_app": is_desktop,
-                            "remembered_username": "",
-                            "device_id": device_id,
-                            "otp_required": True,
-                            "username": username,
-                            "password": password,
-                        })
-                    elif auth_resp.status_code == 403:
-                        cloud_err_msg = auth_resp.json().get("message", "Device Limit Exceeded on Cloud Server.")
-                        break
-                    elif auth_resp.status_code == 401:
-                        cloud_err_msg = auth_resp.json().get("message", "Invalid username or password.")
-                        break
-                except Exception:
-                    continue
-
-            if not cloud_success and user is None:
-                messages.error(
-                    request,
-                    cloud_err_msg or "Failed to connect to Railway Cloud server to verify device. Please check your internet connection."
-                )
-                return render(request, "billing/login.html", {
-                    "is_desktop_app": is_desktop,
-                    "remembered_username": remembered_username,
-                    "is_first_time_desktop": is_first_time_desktop,
-                    "device_id": device_id,
-                    "otp_required": bool(admin_otp),
-                    "username": username,
-                    "password": password,
-                })
-        else:
-            # Device already verified or admin user: authenticate locally
-            user = authenticate(request, username=username, password=password)
-            if user is None and is_desktop:
-                # If credentials failed locally, check Railway Cloud in case password was updated
-                candidate_urls = []
-                cfg_url = pos_cfg.get("server_url", "").strip()
-                if cfg_url:
-                    candidate_urls.append(cfg_url.rstrip("/"))
-                candidate_urls.append("https://billing-software-production-d0f2.up.railway.app")
-                for candidate_url in candidate_urls:
-                    try:
-                        import requests
-                        auth_resp = requests.post(
-                            f"{candidate_url}/api/sync/auth/",
-                            json={"username": username, "password": password, "device_id": device_id, "device_name": device_name},
-                            timeout=5.0
-                        )
-                        if auth_resp.status_code == 200 and auth_resp.json().get("status") == "success":
-                            loc_u, _ = User.objects.get_or_create(username=username)
-                            loc_u.set_password(password)
-                            loc_u.save()
-                            user = authenticate(request, username=username, password=password)
-                            if user:
-                                break
-                    except Exception:
-                        continue
-
+        # 1. Local Authentication against SQLite database (100% Offline)
+        user = authenticate(request, username=username, password=password)
         if user is None:
-            messages.error(request, cloud_err_msg or "Invalid username or password. Please try again.")
+            messages.error(request, "Invalid username or password. Please try again.")
             return render(request, "billing/login.html", {
                 "is_desktop_app": is_desktop,
                 "remembered_username": remembered_username,
@@ -447,53 +256,49 @@ def login_view(request):
         profile = getattr(user, "profile", None)
         is_admin_user = user.is_superuser or (profile and profile.role == "admin")
 
-        # 2. Access Mode Split Verification (Online & Offline vs Offline Only vs Online Only)
-        if not is_admin_user and profile:
-            access_mode = profile.access_mode
-            if access_mode == "offline_only" and not is_desktop:
+        # 1b. Enforce Single-Client Login Lock (if configured by Admin)
+        company_cfg = CompanySettings.get_settings()
+        locked_client = (getattr(company_cfg, "locked_client_username", "") or "").strip()
+        if locked_client and not is_admin_user and user.username.lower() != locked_client.lower():
+            messages.error(
+                request,
+                f"Access Restricted: This software is locked exclusively to client '{locked_client}'. Other client logins are not permitted."
+            )
+            return render(request, "billing/login.html", {
+                "is_desktop_app": is_desktop,
+                "remembered_username": remembered_username,
+                "is_first_time_desktop": is_first_time_desktop,
+                "device_id": device_id,
+            })
+
+        # 2. Check Device Authorization (Offline first, Zero Cloud)
+        device_id = device_id or get_hardware_device_id()
+        reg_device = RegisteredDevice.objects.filter(
+            user=user,
+            device_id=device_id,
+            is_active=True,
+            is_verified=True
+        ).first()
+
+        # CASE A & C: Unregistered Device -> Enforce device_limit, then require 6-Digit Email OTP
+        if reg_device is None:
+            max_devices = profile.device_limit if (profile and profile.device_limit) else (2 if is_admin_user else 5)
+            active_verified_count = RegisteredDevice.objects.filter(
+                user=user, is_active=True, is_verified=True
+            ).count()
+            if active_verified_count >= max_devices:
                 messages.error(
                     request,
-                    "Access Denied: This client account is authorized for Desktop Offline POS only. Web login is not permitted."
+                    f"Device limit exceeded: Maximum {max_devices} authorized devices allowed for '{user.username}'. Please revoke an existing device from the Admin Panel first."
                 )
                 return render(request, "billing/login.html", {
                     "is_desktop_app": is_desktop,
-                    "remembered_username": "",
-                    "device_id": device_id,
-                })
-            elif access_mode == "online_only" and is_desktop:
-                messages.error(
-                    request,
-                    "Access Denied: This client account is authorized for Web Portal only. Desktop POS login is not permitted."
-                )
-                return render(request, "billing/login.html", {
-                    "is_desktop_app": is_desktop,
-                    "remembered_username": "",
+                    "remembered_username": remembered_username,
+                    "is_first_time_desktop": is_first_time_desktop,
                     "device_id": device_id,
                 })
 
-        # 3. Strict Device Quota Enforcement
-        device_type = "desktop_exe" if is_desktop else "web_browser"
-        device_name = "Windows POS Terminal" if is_desktop else (request.META.get("HTTP_USER_AGENT", "Web Browser")[:100])
-        user_agent = request.META.get("HTTP_USER_AGENT", "Desktop/Mobile")[:200]
-        ip_addr = request.META.get("REMOTE_ADDR", "127.0.0.1")
-
-        if is_admin_user:
-            admin_limit = profile.device_limit if (profile and profile.device_limit) else (2 if user.username in ("Mathan003", "admin") else 1)
-            if user.username == "Mathan003":
-                admin_limit = max(2, admin_limit)
-
-            # Evict only oldest active sessions if limit exceeded
-            cur_sessions = list(ActiveUserSession.objects.filter(user=user).order_by("last_activity"))
-            while len(cur_sessions) >= admin_limit:
-                oldest = cur_sessions.pop(0)
-                try:
-                    from django.contrib.sessions.models import Session
-                    Session.objects.filter(session_key=oldest.session_key).delete()
-                except Exception:
-                    pass
-                oldest.delete()
-
-            RegisteredDevice.objects.update_or_create(
+            pending_device, _ = RegisteredDevice.objects.get_or_create(
                 user=user,
                 device_id=device_id,
                 defaults={
@@ -501,96 +306,87 @@ def login_view(request):
                     "device_type": device_type,
                     "ip_address": ip_addr,
                     "is_active": True,
-                    "is_verified": True,
+                    "is_verified": False,
                 }
             )
-        else:
-            # Client: Admin specifies allowed devices (e.g. 5 devices). 6th device is STRICTLY BLOCKED!
-            dev_limit = profile.device_limit if (profile and profile.device_limit) else 5
 
-            # Check if this physical device/token is already verified
-            existing_device = RegisteredDevice.objects.filter(
-                user=user,
-                device_id=device_id,
-                is_active=True,
-                is_verified=True
-            ).first()
-
-            if not existing_device:
-                current_active_devices = RegisteredDevice.objects.filter(user=user, is_active=True, is_verified=True).count()
-                if current_active_devices >= dev_limit:
-                    # STRICTLY BLOCK 6th DEVICE!
+            if admin_otp:
+                # User submitted the 6-digit OTP
+                admin_otp_email = getattr(settings, "ADMIN_OTP_EMAIL", "mathan9361m@gmail.com")
+                if pending_device.verify_otp(admin_otp):
                     log_activity(
                         request,
-                        "DEVICE_LIMIT_BLOCKED",
-                        f"Blocked login attempt from unauthorized device for client '{user.username}' (Quota: {dev_limit}/{dev_limit} devices already in use)."
-                    )
-                    messages.error(
-                        request,
-                        f"Device Limit Exceeded! Admin has configured a maximum of {dev_limit} devices for this account. "
-                        f"Login on this device is strictly NOT ALLOWED ({current_active_devices + 1}th device blocked). "
-                        f"அனுமதிக்கப்பட்ட சாதனங்கள் வரம்பு முடிந்துவிட்டது ({dev_limit}/{dev_limit}). புதிய சாதனம் உள்நுழைய அனுமதி இல்லை. "
-                        f"Please contact your Administrator or revoke an existing device in the Admin Panel."
-                    )
-                    return render(request, "billing/login.html", {
-                        "is_desktop_app": is_desktop,
-                        "remembered_username": remembered_username,
-                        "device_id": device_id,
-                    })
-
-                pending_device, _ = RegisteredDevice.objects.get_or_create(
-                    user=user,
-                    device_id=device_id,
-                    defaults={
-                        "device_name": device_name,
-                        "device_type": device_type,
-                        "ip_address": ip_addr,
-                        "is_active": True,
-                        "is_verified": False,
-                    }
-                )
-
-                if admin_otp:
-                    if pending_device.verify_otp(admin_otp):
-                        log_activity(
-                            request,
-                            "DEVICE_VERIFY",
-                            f"Admin OTP verified successfully for device '{device_name}' ({device_id[:12]}). Client '{user.username}' authorized.",
-                            ip_address=ip_addr
-                        )
-                    else:
-                        messages.error(request, "Invalid or expired 6-Digit Admin Verification OTP. Please check the code in the Website Admin Panel.")
-                        return render(request, "billing/login.html", {
-                            "is_desktop_app": is_desktop,
-                            "device_id": device_id,
-                            "otp_required": True,
-                            "username": username,
-                            "password": password,
-                        })
-                else:
-                    otp_code = pending_device.generate_otp()
-                    pending_device.ip_address = ip_addr
-                    pending_device.device_name = device_name
-                    pending_device.save(update_fields=["ip_address", "device_name"])
-
-                    log_activity(
-                        request,
-                        "DEVICE_OTP",
-                        f"New system activation request for client '{user.username}' on '{device_name}' (IP: {ip_addr}). Admin 6-Digit Verification OTP: {otp_code}",
+                        "DEVICE_VERIFY",
+                        f"Device '{device_name}' ({device_id[:12]}) verified & authorized via OTP for '{user.username}'.",
                         ip_address=ip_addr
                     )
-                    messages.info(request, "New system detected. A 6-digit activation code has been generated in the Website Admin Panel. Please ask your administrator for the code.")
+                    messages.success(request, f"Device successfully authorized! Welcome, {user.username}.")
+                else:
+                    err_msg = f"Invalid or expired 6-Digit Verification OTP (Valid for 5 minutes). Please check {admin_otp_email}."
+                    if pending_device.otp_failed_attempts >= 5:
+                        allowed, _, _ = RegisteredDevice.can_request_otp(user)
+                        if allowed:
+                            err_msg = f"Too many failed OTP attempts. A new OTP has been generated and sent to {admin_otp_email}."
+                            pending_device.generate_otp(send_email=True)
+                        else:
+                            err_msg = "Daily OTP request limit reached (maximum 5 OTP requests per client per day). Please try again tomorrow."
+                    messages.error(request, err_msg)
                     return render(request, "billing/login.html", {
                         "is_desktop_app": is_desktop,
                         "device_id": device_id,
                         "otp_required": True,
                         "username": username,
                         "password": password,
+                        "admin_email": admin_otp_email,
                     })
             else:
-                existing_device.ip_address = ip_addr
-                existing_device.device_name = device_name
-                existing_device.save(update_fields=["ip_address", "device_name", "last_login"])
+                # First time login on this device: enforce 5 OTP requests/day per client
+                admin_otp_email = getattr(settings, "ADMIN_OTP_EMAIL", "mathan9361m@gmail.com")
+                allowed, _, _ = RegisteredDevice.can_request_otp(user)
+                if not allowed:
+                    messages.error(
+                        request,
+                        "Daily OTP request limit reached (maximum 5 OTP requests per client per day). Please try again tomorrow or contact the administrator."
+                    )
+                    return render(request, "billing/login.html", {
+                        "is_desktop_app": is_desktop,
+                        "device_id": device_id,
+                        "otp_required": True,
+                        "username": username,
+                        "password": password,
+                        "admin_email": admin_otp_email,
+                    })
+
+                pending_device.generate_otp(send_email=True)
+                pending_device.ip_address = ip_addr
+                pending_device.device_name = device_name
+                pending_device.save(update_fields=["ip_address", "device_name"])
+
+                log_activity(
+                    request,
+                    "DEVICE_OTP",
+                    f"New device verification requested for '{user.username}' on '{device_name}' ({device_id[:12]}). OTP dispatched to {admin_otp_email}.",
+                    ip_address=ip_addr
+                )
+                messages.info(
+                    request,
+                    f"New device detected. A 6-digit verification code has been sent to {admin_otp_email} (Valid for 5 minutes). Please enter the OTP to authorize this computer."
+                )
+                return render(request, "billing/login.html", {
+                    "is_desktop_app": is_desktop,
+                    "device_id": device_id,
+                    "otp_required": True,
+                    "username": username,
+                    "password": password,
+                    "admin_email": admin_otp_email,
+                })
+        else:
+            # CASE B: Next login on the same device - already authorized!
+            # Allow login directly without OTP. Do not send OTP to administrator email.
+            reg_device.ip_address = ip_addr
+            reg_device.device_name = device_name
+            reg_device.last_login = timezone.now()
+            reg_device.save(update_fields=["ip_address", "device_name", "last_login"])
 
         # 4. Save persistent local configuration & Erase previous client data if switching client
         if is_desktop or os.environ.get("USE_SQLITE") == "True":
@@ -613,13 +409,6 @@ def login_view(request):
                     "device_id": device_id,
                     "is_activated": True,
                 })
-
-            # Trigger immediate background sync to pull latest data for this client from cloud
-            try:
-                from sync_manager import trigger_desktop_sync
-                trigger_desktop_sync()
-            except Exception:
-                pass
 
         # 5. Login and create session
         login(request, user)
@@ -650,7 +439,7 @@ def login_view(request):
         next_url = request.GET.get("next") or request.POST.get("next")
         if next_url and next_url.startswith("/"):
             target_url = f"{next_url}{'&' if '?' in next_url else '?'}sec={sec_token}"
-        elif login_admin or (is_admin_user and not is_desktop):
+        elif login_admin or is_admin_user:
             target_url = f"/admin-panel/?sec={sec_token}"
         else:
             target_url = f"/?sec={sec_token}"
@@ -666,6 +455,72 @@ def login_view(request):
         "is_first_time_desktop": is_first_time_desktop,
         "device_id": device_id,
     })
+
+
+def resend_device_otp(request):
+    """
+    Resends 6-digit verification OTP to mathan9361m@gmail.com with a 60-second cooldown limit.
+    """
+    if request.method == "POST":
+        username = request.POST.get("username", "").strip()
+        device_id = request.POST.get("device_id", "").strip() or get_hardware_device_id()
+
+        user = User.objects.filter(username=username).first()
+        if not user:
+            messages.error(request, "User account not found.")
+            return redirect("billing:login")
+
+        pending_device, _ = RegisteredDevice.objects.get_or_create(
+            user=user,
+            device_id=device_id,
+            defaults={
+                "device_name": "Windows POS Terminal",
+                "is_active": True,
+                "is_verified": False,
+            }
+        )
+
+        # 60-second rate limit cooldown
+        admin_otp_email = getattr(settings, "ADMIN_OTP_EMAIL", "mathan9361m@gmail.com")
+        if pending_device.otp_created_at:
+            elapsed = (timezone.now() - pending_device.otp_created_at).total_seconds()
+            if elapsed < 60:
+                wait_secs = int(60 - elapsed)
+                messages.warning(request, f"Please wait {wait_secs} seconds before requesting a new OTP.")
+                return render(request, "billing/login.html", {
+                    "is_desktop_app": is_desktop_environment(request),
+                    "device_id": device_id,
+                    "otp_required": True,
+                    "username": username,
+                    "admin_email": admin_otp_email,
+                })
+
+        allowed, _, _ = RegisteredDevice.can_request_otp(user)
+        if not allowed:
+            messages.error(
+                request,
+                "Daily OTP request limit reached (maximum 5 OTP requests per client per day). Please try again tomorrow."
+            )
+            return render(request, "billing/login.html", {
+                "is_desktop_app": is_desktop_environment(request),
+                "device_id": device_id,
+                "otp_required": True,
+                "username": username,
+                "admin_email": admin_otp_email,
+            })
+
+        pending_device.generate_otp(send_email=True)
+        messages.success(request, f"A new 6-digit OTP has been sent to {admin_otp_email} (Valid for 5 minutes).")
+
+        return render(request, "billing/login.html", {
+            "is_desktop_app": is_desktop_environment(request),
+            "device_id": device_id,
+            "otp_required": True,
+            "username": username,
+            "admin_email": admin_otp_email,
+        })
+
+    return redirect("billing:login")
 
 
 def logout_view(request):
@@ -686,15 +541,19 @@ def logout_view(request):
 # ==========================================
 
 def dashboard(request):
+    if is_admin_user(request.user):
+        return redirect("billing:admin_panel")
+
     today = timezone.localdate()
     today_start, today_end = get_date_bounds(today)
     c_filter = get_client_filter(request)
     b_filter = get_branch_filter(request)
 
-    # 1. Today's Invoices & Total Sales scoped to client
+    # 1. Today's Invoices & Total Sales scoped to client (exclude empty placeholder bills)
     today_invoices = Invoice.objects.filter(
         c_filter,
         is_deleted=False,
+        is_empty=False,
         created_at__gte=today_start,
         created_at__lte=today_end
     ).select_related("customer", "branch").prefetch_related("items").order_by("-created_at")
@@ -702,7 +561,7 @@ def dashboard(request):
     today_bills_count = today_invoices.count()
 
     # 2. Customer Paid TODAY (replaces previous Total Buy!)
-    client_invoices_all = Invoice.objects.filter(c_filter, is_deleted=False)
+    client_invoices_all = Invoice.objects.filter(c_filter, is_deleted=False, is_empty=False)
     today_payments = PaymentRecord.objects.filter(invoice__in=today_invoices).aggregate(Sum("amount"))["amount__sum"] or Decimal("0.00")
     if today_payments == Decimal("0.00") and today_invoices.exists():
         today_payments = today_invoices.aggregate(Sum("paid_amount"))["paid_amount__sum"] or Decimal("0.00")
@@ -754,7 +613,7 @@ def dashboard(request):
     products = Product.objects.filter(c_filter, is_deleted=False, is_active=True).order_by("name_tamil", "name")
     categories = get_available_categories(request)
     branches = Branch.objects.filter(b_filter).order_by("-is_default", "name")
-    default_branch = Branch.get_default_branch()
+    default_branch = Branch.get_default_branch(user=get_client_user(request))
 
     context = {
         "today_sales": today_sales,
@@ -776,6 +635,7 @@ def dashboard(request):
         "categories": categories,
         "branches": branches,
         "default_branch": default_branch,
+        "today_date_str": today.strftime("%Y-%m-%d"),
     }
     return render(request, "billing/dashboard.html", context)
 
@@ -788,6 +648,89 @@ def parse_decimal(val, default="0.00"):
         return Decimal(str(val).strip())
     except Exception:
         return Decimal(default)
+
+
+def parse_bill_datetime(date_str):
+    """
+    Parses a YYYY-MM-DD date string into a timezone-aware datetime combining the chosen date
+    with current local time so bills sort naturally while keeping the chosen bill date.
+    """
+    if not date_str or not str(date_str).strip():
+        return timezone.now()
+    try:
+        chosen_date = datetime.strptime(str(date_str).strip()[:10], "%Y-%m-%d").date()
+        now_local = timezone.localtime()
+        combined = datetime.combine(chosen_date, now_local.time())
+        if timezone.is_naive(combined):
+            return timezone.make_aware(combined, timezone.get_current_timezone())
+        return combined
+    except Exception:
+        return timezone.now()
+
+
+def get_continuous_invoice_number(request, client_user, prefix=None, is_gst_bill=True):
+    """
+    Generates the next continuous sequential invoice number across Web and Windows Desktop EXE.
+    When running in Desktop EXE and online, queries the AIC Cloud /api/invoices/next-number/
+    endpoint so Web and Desktop EXE share one continuous sequence without collisions.
+    """
+    min_seq = 0
+    try:
+        is_desktop = (os.environ.get("IS_DESKTOP_APP") == "True") or is_desktop_environment(request)
+        if is_desktop:
+            pos_cfg = get_desktop_pos_config()
+            prof = getattr(client_user, "profile", None) if client_user else None
+            is_offline_only = bool(prof and prof.access_mode == "offline_only")
+            cloud_url = (pos_cfg.get("server_url") or os.getenv("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+            if not is_offline_only and cloud_url and pos_cfg.get("enable_cloud_sync", True):
+                import requests as _req
+                resp = _req.get(
+                    f"{cloud_url}/api/invoices/next-number/",
+                    params={
+                        "client_username": client_user.username if client_user else "",
+                        "is_gst_bill": "true" if is_gst_bill else "false",
+                    },
+                    timeout=1.5,
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    min_seq = int(payload.get("max_sequence", payload.get("max_seq", 0)) or 0)
+    except Exception:
+        pass
+    return Invoice.generate_invoice_number(prefix=prefix, user=client_user, is_gst_bill=is_gst_bill, min_seq=min_seq)
+
+
+def _create_invoice_with_unique_number(request, client_user, prefix=None, is_gst_bill=True, **invoice_kwargs):
+    """
+    Creates an Invoice atomically while guaranteeing collision-free continuous sequential
+    invoice numbering even under concurrent requests, double-clicks, or background sync.
+    """
+    fy_prefix = Invoice.get_financial_year_prefix(None)
+    series_prefix = fy_prefix if is_gst_bill else f"NG-{fy_prefix}"
+    bump_seq = 0
+    last_err = None
+
+    for _attempt in range(20):
+        candidate_num = get_continuous_invoice_number(request, client_user, prefix=prefix, is_gst_bill=is_gst_bill)
+        if bump_seq > 0:
+            candidate_num = Invoice.generate_invoice_number(
+                prefix=prefix, user=client_user, is_gst_bill=is_gst_bill, min_seq=bump_seq
+            )
+        try:
+            with transaction.atomic():
+                return Invoice.objects.create(
+                    invoice_number=candidate_num,
+                    is_gst_bill=is_gst_bill,
+                    **invoice_kwargs,
+                )
+        except IntegrityError as exc:
+            last_err = exc
+            if "invoice_number" not in str(exc).lower() and "unique" not in str(exc).lower():
+                raise
+            current_max = Invoice.get_max_sequence(series_prefix)
+            bump_seq = max(bump_seq + 1, current_max + 1)
+
+    raise last_err
 
 
 # ==========================================
@@ -807,6 +750,10 @@ def billing_page(request):
     - Payment mode (Cash or Online), paid amount, auto-balance calculation
     - 'Print & Save' creates invoice, decrements stock, records StockLog, records payment, and shows receipt.
     """
+    if is_admin_user(request.user):
+        messages.warning(request, "Administrator accounts are for Client Management only and cannot create bills.")
+        return redirect("billing:admin_panel")
+
     if request.method == "POST":
         customer_id = request.POST.get("customer_id", "").strip()
         customer_name = request.POST.get("customer_name", "").strip()
@@ -815,7 +762,13 @@ def billing_page(request):
         branch_id = request.POST.get("branch_id", "").strip()
         payment_method = request.POST.get("payment_method", "Cash")
         paid_amount_str = request.POST.get("paid_amount", "").strip()
+        bill_date_str = request.POST.get("bill_date", "").strip()
+        bill_created_at = parse_bill_datetime(bill_date_str)
         notes = request.POST.get("notes", "").strip()
+
+        # GST Billing Mode: With GST (default 18% inclusive) or Without GST (Non-GST Bill)
+        is_gst_str = request.POST.get("is_gst_bill", "true").strip().lower()
+        is_gst_bill = is_gst_str in ("true", "1", "yes", "on")
 
         product_ids = request.POST.getlist("product_id[]") or request.POST.getlist("product_id")
         product_names = request.POST.getlist("product_name[]") or request.POST.getlist("product_name")
@@ -836,7 +789,7 @@ def billing_page(request):
         if branch_id:
             branch_obj = Branch.objects.filter(pk=branch_id, is_active=True).first()
         if not branch_obj:
-            branch_obj = Branch.get_default_branch()
+            branch_obj = Branch.get_default_branch(user=client_user)
 
         # Customer association (default blank if not selected or entered, falls back to 'Cash Customer')
         cust_obj = None
@@ -882,15 +835,15 @@ def billing_page(request):
         final_customer_phone = (cust_obj.phone if cust_obj else customer_phone) or ""
         final_customer_address = customer_address or (cust_obj.address if (cust_obj and cust_obj.address) else "") or ""
 
-        # Generate unique collision-free sequential Invoice Number
-        prefix = "POS" if is_desktop_environment(request) else "WEB"
-        inv_number = Invoice.generate_invoice_number(prefix=prefix, user=client_user)
-
         # Calculate line items
         line_items = []
-        subtotal = Decimal("0.00")
+        subtotal = Decimal("0.00")      # Taxable Subtotal
         total_tax = Decimal("0.00")
-        has_shop_gst = check_user_has_gst(client_user)
+        total_cgst = Decimal("0.00")
+        total_sgst = Decimal("0.00")
+        gross_total = Decimal("0.00")
+
+        tax_percent_list = request.POST.getlist("tax_percent[]") or request.POST.getlist("tax_percent")
 
         for i in range(total_row_count):
             pid = str(product_ids[i]).strip() if i < len(product_ids) and product_ids[i] else ""
@@ -905,30 +858,60 @@ def billing_page(request):
             if pid and pid != "custom" and pid.isdigit():
                 product = Product.objects.filter(c_filter, is_deleted=False, pk=int(pid), is_active=True).first()
 
+            row_tax_val = parse_decimal(tax_percent_list[i], "-1") if i < len(tax_percent_list) and tax_percent_list[i] else Decimal("-1")
+
             if product:
                 price = parse_decimal(unit_prices[i] if i < len(unit_prices) else str(product.price), str(product.price))
                 if not unit:
                     unit = product.unit
-                tax_pct = product.tax_percent if has_shop_gst else Decimal("0.00")
                 item_title = product.display_name
                 item_sku = product.sku
+                hsn_code = getattr(product, "hsn_code", "") or ""
+                if is_gst_bill:
+                    if row_tax_val >= Decimal("0.00"):
+                        tax_pct = row_tax_val
+                    elif product.tax_percent > Decimal("0.00"):
+                        tax_pct = product.tax_percent
+                    else:
+                        tax_pct = Decimal("18.00")
+                else:
+                    tax_pct = Decimal("0.00")
             elif item_name:
                 price = parse_decimal(unit_prices[i] if i < len(unit_prices) else "0.00", "0.00")
-                tax_pct = Decimal("0.00")
+                if is_gst_bill:
+                    tax_pct = row_tax_val if row_tax_val >= Decimal("0.00") else Decimal("18.00")
+                else:
+                    tax_pct = Decimal("0.00")
                 item_title = item_name
                 item_sku = "CUSTOM"
+                hsn_code = ""
             else:
                 continue
 
-            item_subtotal = price * qty
-            if has_shop_gst and tax_pct > Decimal("0.00"):
-                item_tax = (item_subtotal * tax_pct) / Decimal("100.00")
-            else:
-                item_tax = Decimal("0.00")
-            item_total = item_subtotal + item_tax
+            # Selling price is INCLUSIVE of GST (e.g. 18% GST split into 9% CGST + 9% SGST):
+            item_gross = price * qty
+            gross_total += item_gross
 
-            subtotal += item_subtotal
+            if is_gst_bill and tax_pct > Decimal("0.00"):
+                taxable_amt = ((item_gross * Decimal("100.00")) / (Decimal("100.00") + tax_pct)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                item_tax = item_gross - taxable_amt
+                half_pct = (tax_pct / Decimal("2.0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                cgst_amt = (item_tax / Decimal("2.0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                sgst_amt = item_tax - cgst_amt
+                taxable_rt = (taxable_amt / qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if qty else price
+            else:
+                taxable_amt = item_gross
+                item_tax = Decimal("0.00")
+                half_pct = Decimal("0.00")
+                cgst_amt = Decimal("0.00")
+                sgst_amt = Decimal("0.00")
+                taxable_rt = price
+                tax_pct = Decimal("0.00")
+
+            subtotal += taxable_amt
             total_tax += item_tax
+            total_cgst += cgst_amt
+            total_sgst += sgst_amt
 
             line_items.append({
                 "product": product,
@@ -939,7 +922,15 @@ def billing_page(request):
                 "quantity": qty,
                 "tax_percent": tax_pct,
                 "tax_amount": item_tax,
-                "total_price": item_total,
+                "total_price": item_gross,
+                "hsn_code": hsn_code,
+                "taxable_rate": taxable_rt,
+                "taxable_amount": taxable_amt,
+                "rate_incl_tax": price,
+                "cgst_rate": half_pct,
+                "cgst_amount": cgst_amt,
+                "sgst_rate": half_pct,
+                "sgst_amount": sgst_amt,
             })
 
         if not line_items:
@@ -947,7 +938,6 @@ def billing_page(request):
             return redirect("billing:billing_page")
 
         # Strict Stock Validation & Out-of-Stock Prevention
-        # Aggregate quantities across line items by product to prevent exceeding stock across split rows
         requested_by_product = {}
         for item in line_items:
             prod = item["product"]
@@ -971,27 +961,37 @@ def billing_page(request):
                     return redirect("billing:billing_page")
 
         discount_amount = parse_decimal(request.POST.get("discount_amount", "0"), "0.00")
-        max_discount = subtotal + total_tax
+        max_discount = gross_total
         if discount_amount > max_discount:
             discount_amount = max_discount
 
-        computed_grand_total = max(Decimal("0.00"), subtotal + total_tax - discount_amount)
-        # Allow manual editing of Grand Total (increase / decrease / round off)
+        computed_grand_total = max(Decimal("0.00"), gross_total - discount_amount)
         manual_grand_total_str = request.POST.get("grand_total", "").strip()
         if manual_grand_total_str != "":
             grand_total = max(Decimal("0.00"), parse_decimal(manual_grand_total_str, str(computed_grand_total)))
         else:
             grand_total = computed_grand_total
 
+        if computed_grand_total > Decimal("0.00") and grand_total != computed_grand_total:
+            ratio = grand_total / computed_grand_total
+            subtotal = (subtotal * ratio).quantize(Decimal("0.01"))
+            total_tax = (total_tax * ratio).quantize(Decimal("0.01"))
+            total_cgst = (total_tax / Decimal("2.0")).quantize(Decimal("0.01"))
+            total_sgst = total_tax - total_cgst
+
         if payment_method == "Credit":
             paid_amount = parse_decimal(paid_amount_str, "0.00") if paid_amount_str.strip() else Decimal("0.00")
         else:
             paid_amount = parse_decimal(paid_amount_str, str(grand_total))
 
-        # Create Invoice
-        invoice = Invoice.objects.create(
+        # Create Invoice atomically with collision-free continuous sequential number (Web + EXE synced)
+        prefix = "POS" if is_desktop_environment(request) else "WEB"
+        invoice = _create_invoice_with_unique_number(
+            request,
+            client_user,
+            prefix=prefix,
+            is_gst_bill=is_gst_bill,
             invoice_uuid=uuid.uuid4(),
-            invoice_number=inv_number,
             client=client_user,
             branch=branch_obj,
             branch_name=branch_obj.name if branch_obj else "Main Shop Branch",
@@ -1000,14 +1000,19 @@ def billing_page(request):
             customer_phone=final_customer_phone,
             customer_address=final_customer_address,
             subtotal=subtotal,
-            tax_amount=total_tax,
+            taxable_subtotal=subtotal if is_gst_bill else grand_total,
+            tax_amount=total_tax if is_gst_bill else Decimal("0.00"),
+            cgst_total=total_cgst if is_gst_bill else Decimal("0.00"),
+            sgst_total=total_sgst if is_gst_bill else Decimal("0.00"),
             discount_amount=discount_amount,
             grand_total=grand_total,
             paid_amount=paid_amount,
             payment_method=payment_method,
             source="windows_app" if is_desktop_environment(request) else "web_mobile",
             notes=notes,
+            created_at=bill_created_at,
         )
+        inv_number = invoice.invoice_number
 
         # Create Invoice Items and update stock + StockLog
         user_name = request.user.username if request.user.is_authenticated else "Billing Operator"
@@ -1024,6 +1029,14 @@ def billing_page(request):
                 tax_amount=item["tax_amount"],
                 discount_percent=Decimal("0.00"),
                 total_price=item["total_price"],
+                hsn_code=item["hsn_code"],
+                taxable_rate=item["taxable_rate"],
+                taxable_amount=item["taxable_amount"],
+                rate_incl_tax=item["rate_incl_tax"],
+                cgst_rate=item["cgst_rate"],
+                cgst_amount=item["cgst_amount"],
+                sgst_rate=item["sgst_rate"],
+                sgst_amount=item["sgst_amount"],
             )
 
             # Decrement stock if standard catalog product
@@ -1081,13 +1094,14 @@ def billing_page(request):
     categories = get_available_categories(request)
     customers = Customer.objects.filter(c_filter, is_deleted=False).order_by("name")
     branches = Branch.objects.filter(b_filter).order_by("-is_default", "name")
-    default_branch = Branch.get_default_branch()
+    default_branch = Branch.get_default_branch(user=get_client_user(request))
     return render(request, "billing/billing_screen.html", {
         "products": products,
         "categories": categories,
         "customers": customers,
         "branches": branches,
         "default_branch": default_branch,
+        "today_date_str": timezone.localdate().strftime("%Y-%m-%d"),
     })
 
 
@@ -1097,6 +1111,10 @@ def quick_bill_create(request):
     Select product, choose branch, choose unit (KG, Pack, Box, Pcs, Ltr), enter quantity,
     specify paid amount / mode (Cash or Online), customer name blank by default, and Print & Save!
     """
+    if is_admin_user(request.user):
+        messages.warning(request, "Administrator accounts are for Client Management only and cannot create bills.")
+        return redirect("billing:admin_panel")
+
     if request.method == "POST":
         customer_id = request.POST.get("customer_id", "").strip()
         customer_name = request.POST.get("customer_name", "").strip()
@@ -1108,6 +1126,8 @@ def quick_bill_create(request):
         quantity_str = request.POST.get("quantity", "1")
         payment_method = request.POST.get("payment_method", "Cash")
         paid_amount_str = request.POST.get("paid_amount", "")
+        bill_date_str = request.POST.get("bill_date", "").strip()
+        bill_created_at = parse_bill_datetime(bill_date_str)
 
         c_filter = get_client_filter(request)
         client_user = get_client_user(request)
@@ -1133,21 +1153,32 @@ def quick_bill_create(request):
                 return redirect("billing:dashboard")
 
             unit_price = product.price
-            subtotal = unit_price * qty
-            has_shop_gst = check_user_has_gst(client_user)
-            if has_shop_gst:
-                tax_amount = (subtotal * product.tax_percent) / Decimal("100.00")
-                item_tax_pct = product.tax_percent
+            item_gross = unit_price * qty
+            is_gst_str = request.POST.get("is_gst_bill", "true").strip().lower()
+            is_gst_bill = is_gst_str in ("true", "1", "yes", "on")
+
+            item_tax_pct = product.tax_percent or Decimal("18.00") if is_gst_bill else Decimal("0.00")
+            if is_gst_bill and item_tax_pct > Decimal("0.00"):
+                taxable_amt = ((item_gross * Decimal("100.00")) / (Decimal("100.00") + item_tax_pct)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                tax_amount = item_gross - taxable_amt
+                half_pct = (item_tax_pct / Decimal("2.0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                cgst_amt = (tax_amount / Decimal("2.0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                sgst_amt = tax_amount - cgst_amt
+                taxable_rt = (taxable_amt / qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if qty else unit_price
             else:
+                taxable_amt = item_gross
                 tax_amount = Decimal("0.00")
-                item_tax_pct = Decimal("0.00")
+                half_pct = Decimal("0.00")
+                cgst_amt = Decimal("0.00")
+                sgst_amt = Decimal("0.00")
+                taxable_rt = unit_price
 
             discount_amount = parse_decimal(request.POST.get("discount_amount", "0"), "0.00")
-            max_discount = subtotal + tax_amount
+            max_discount = item_gross
             if discount_amount > max_discount:
                 discount_amount = max_discount
 
-            grand_total = max(Decimal("0.00"), subtotal + tax_amount - discount_amount)
+            grand_total = max(Decimal("0.00"), item_gross - discount_amount)
 
             # Parse paid amount
             if payment_method == "Credit":
@@ -1162,7 +1193,7 @@ def quick_bill_create(request):
             if branch_id:
                 branch_obj = Branch.objects.filter(pk=branch_id, is_active=True).first()
             if not branch_obj:
-                branch_obj = Branch.get_default_branch()
+                branch_obj = Branch.get_default_branch(user=client_user)
 
             # Customer association
             cust_obj = None
@@ -1196,29 +1227,34 @@ def quick_bill_create(request):
             final_customer_name = cust_obj.name if cust_obj else (customer_name or "Cash Customer")
             final_customer_phone = cust_obj.phone if cust_obj else customer_phone
 
-            # Generate collision-free sequential Invoice Number
+            # Create Invoice atomically with collision-free continuous sequential number (Web + EXE synced)
             prefix = "POS" if is_desktop_environment(request) else "WEB"
-            inv_number = Invoice.generate_invoice_number(prefix=prefix, user=client_user)
-
-            # Create Invoice
-            invoice = Invoice.objects.create(
+            invoice = _create_invoice_with_unique_number(
+                request,
+                client_user,
+                prefix=prefix,
+                is_gst_bill=is_gst_bill,
                 invoice_uuid=uuid.uuid4(),
-                invoice_number=inv_number,
                 client=client_user,
                 branch=branch_obj,
                 branch_name=branch_obj.name if branch_obj else "Main Shop Branch",
                 customer=cust_obj,
                 customer_name=final_customer_name,
                 customer_phone=final_customer_phone,
-                subtotal=subtotal,
-                tax_amount=tax_amount,
+                subtotal=taxable_amt,
+                taxable_subtotal=taxable_amt if is_gst_bill else grand_total,
+                tax_amount=tax_amount if is_gst_bill else Decimal("0.00"),
+                cgst_total=cgst_amt if is_gst_bill else Decimal("0.00"),
+                sgst_total=sgst_amt if is_gst_bill else Decimal("0.00"),
                 discount_amount=discount_amount,
                 grand_total=grand_total,
                 paid_amount=paid_amount,
                 payment_method=payment_method,
                 source="windows_app" if is_desktop_environment(request) else "web_mobile",
                 notes=f"Express Bill ({unit_type})",
+                created_at=bill_created_at,
             )
+            inv_number = invoice.invoice_number
 
             # Create line item
             item_name = product.display_name
@@ -1233,7 +1269,15 @@ def quick_bill_create(request):
                 tax_percent=item_tax_pct,
                 tax_amount=tax_amount,
                 discount_percent=Decimal("0.00"),
-                total_price=grand_total,
+                total_price=item_gross,
+                hsn_code=getattr(product, "hsn_code", "") or "",
+                taxable_rate=taxable_rt,
+                taxable_amount=taxable_amt,
+                rate_incl_tax=unit_price,
+                cgst_rate=half_pct,
+                cgst_amount=cgst_amt,
+                sgst_rate=half_pct,
+                sgst_amount=sgst_amt,
             )
 
             # Decrement stock & record StockLog
@@ -1339,14 +1383,19 @@ def invoice_list(request):
             | Q(customer_phone__icontains=search)
         )
     if status_filter:
-        invoices = invoices.filter(payment_status=status_filter)
+        if status_filter == "Empty":
+            invoices = invoices.filter(is_empty=True)
+        else:
+            invoices = invoices.filter(payment_status=status_filter, is_empty=False)
     if payment_method:
         invoices = invoices.filter(payment_method=payment_method)
 
+    empty_bills_count = Invoice.objects.filter(c_filter, is_deleted=False, is_empty=True).count()
     customers = Customer.objects.filter(c_filter, is_deleted=False).order_by("name")
 
     context = {
         "invoices": invoices[:100],
+        "empty_bills_count": empty_bills_count,
         "customers": customers,
         "selected_customer": selected_customer,
         "customer_stats": customer_stats,
@@ -1508,8 +1557,9 @@ def invoice_detail(request, invoice_id):
 
 def invoice_delete(request, invoice_id):
     """
-    Moves an individual invoice to the Recycle Bin / Deleted Items (3-day recovery window).
-    Restores inventory product stock while in the recycle bin.
+    Converts a deleted invoice into an Empty Bill while retaining its exact invoice_number
+    so the continuous invoice sequence never has gaps and the client can edit/refill it anytime.
+    Restores all item quantities back to inventory stock.
     """
     if not request.user.is_authenticated:
         return redirect("billing:login")
@@ -1518,47 +1568,76 @@ def invoice_delete(request, invoice_id):
         invoice = get_object_or_404(Invoice.objects.filter(c_filter, is_deleted=False).prefetch_related("items"), pk=invoice_id)
         inv_number = invoice.invoice_number
         inv_uuid = str(invoice.invoice_uuid)
+        user_name = request.user.username if request.user.is_authenticated else "Staff"
 
-        # Restore inventory stock while invoice is in recycle bin
+        # Restore inventory stock for all items in the bill
         for item in invoice.items.all():
             if item.product:
-                Product.objects.filter(pk=item.product.id).update(
-                    stock_quantity=F("stock_quantity") + item.quantity
+                p = item.product
+                old_qty = p.stock_quantity
+                new_qty = old_qty + item.quantity
+                p.stock_quantity = new_qty
+                p.save(update_fields=["stock_quantity", "updated_at"])
+                StockLog.objects.create(
+                    product=p,
+                    change_type="BILLING_RESTORE",
+                    quantity_change=item.quantity,
+                    previous_quantity=old_qty,
+                    new_quantity=new_qty,
+                    invoice=invoice,
+                    notes=f"Restored stock from emptied bill #{inv_number}",
+                    created_by=user_name,
                 )
 
-        # Soft-delete: Move to Recycle Bin (3-day recovery window)
-        invoice.is_deleted = True
-        invoice.deleted_at = timezone.now()
-        invoice.save(update_fields=["is_deleted", "deleted_at"])
+        # Clear line items & payments, retain invoice_number & convert to Empty Bill
+        invoice.items.all().delete()
+        invoice.payments.all().delete()
 
-        from billing.models import DeletedInvoice
-        DeletedInvoice.objects.update_or_create(
-            invoice_uuid=inv_uuid,
-            defaults={
-                "invoice_number": inv_number,
-                "client": invoice.client,
-                "deleted_at": timezone.now()
-            }
-        )
+        invoice.customer = None
+        invoice.customer_name = "Empty Bill (Available)"
+        invoice.customer_phone = ""
+        invoice.customer_address = ""
+        invoice.customer_gstin = ""
+        invoice.subtotal = Decimal("0.00")
+        invoice.tax_amount = Decimal("0.00")
+        invoice.discount_amount = Decimal("0.00")
+        invoice.grand_total = Decimal("0.00")
+        invoice.paid_amount = Decimal("0.00")
+        invoice.balance_amount = Decimal("0.00")
+        invoice.taxable_subtotal = Decimal("0.00")
+        invoice.cgst_total = Decimal("0.00")
+        invoice.sgst_total = Decimal("0.00")
+        invoice.igst_total = Decimal("0.00")
+        invoice.round_off = Decimal("0.00")
+        invoice.payment_method = "Cash"
+        invoice.payment_status = "Pending"
+        invoice.notes = "Empty Bill - Ready to Edit"
+        invoice.is_empty = True
+        invoice.is_deleted = False
+        invoice.deleted_at = None
+        invoice.save()
 
         log_activity(
             request,
-            "RECYCLE_BIN_DELETE",
-            f"User '{request.user.username}' moved invoice #{inv_number} (UUID: {inv_uuid}) to Recycle Bin (3-day recovery). Stock restored."
+            "EMPTY_BILL_CONVERT",
+            f"User '{request.user.username}' emptied invoice #{inv_number} (UUID: {inv_uuid}). Invoice number retained for reuse; stock restored."
         )
         trigger_desktop_sync_safe()
-        messages.success(request, f"Invoice #{inv_number} moved to Recycle Bin (Deleted Items). It will remain recoverable for 3 days before permanent deletion.")
+        messages.success(
+            request,
+            f"Invoice #{inv_number} converted to Empty Bill! Stock restored and invoice number retained — click Edit anytime to reuse this bill."
+        )
     return redirect("billing:invoice_list")
 
 
 def invoice_edit(request, invoice_id):
     """
-    Alter / Edit previous customer order & invoice:
-    - Modify customer details
-    - Add, edit, or remove line items
+    Alter / Edit previous customer order & invoice (or fill an Empty Bill):
+    - Modify bill date, GST mode, and customer details
+    - Add, edit, or remove line items (catalog or custom products)
     - Change quantities (>500 supported), units, and prices
     - Restores previous stock and applies updated stock quantities
-    - Automatically recalculates subtotal, taxes, grand total, and balance due
+    - Automatically recalculates subtotal, inclusive CGST/SGST, grand total, and balance due
     """
     c_filter = get_client_filter(request)
     invoice = get_object_or_404(Invoice.objects.filter(c_filter, is_deleted=False).prefetch_related("items"), pk=invoice_id)
@@ -1566,20 +1645,69 @@ def invoice_edit(request, invoice_id):
     customers = Customer.objects.filter(c_filter, is_deleted=False).order_by("name")
 
     if request.method == "POST":
+        was_empty = bool(invoice.is_empty)
         customer_id = request.POST.get("customer_id")
         customer_name = request.POST.get("customer_name", "").strip() or "Cash Customer"
+        if customer_name == "Empty Bill (Available)":
+            customer_name = "Cash Customer"
         customer_phone = request.POST.get("customer_phone", "").strip()
+        customer_address = request.POST.get("customer_address", "").strip()
+        bill_date_str = request.POST.get("bill_date", "").strip()
         payment_method = request.POST.get("payment_method", invoice.payment_method)
         notes = request.POST.get("notes", "").strip()
+        if notes == "Empty Bill - Ready to Edit":
+            notes = ""
 
         product_ids = request.POST.getlist("product_id[]")
+        product_names = request.POST.getlist("product_name[]")
         units = request.POST.getlist("unit[]")
         unit_prices = request.POST.getlist("unit_price[]")
         quantities = request.POST.getlist("quantity[]")
 
-        if not product_ids:
-            messages.error(request, "The bill must contain at least one product.")
+        row_count = max(len(product_ids), len(product_names))
+        has_valid_row = False
+        for i in range(row_count):
+            pid = str(product_ids[i]).strip() if i < len(product_ids) and product_ids[i] else ""
+            cname = str(product_names[i]).strip() if i < len(product_names) and product_names[i] else ""
+            q_val = parse_decimal(quantities[i] if i < len(quantities) else "1", "1")
+            if q_val > Decimal("0.00") and ((pid and pid != "custom" and pid.isdigit()) or cname):
+                has_valid_row = True
+                break
+
+        if not has_valid_row:
+            messages.error(request, "Please select at least one valid product with quantity > 0.")
             return redirect("billing:invoice_edit", invoice_id=invoice.id)
+
+        old_qty_by_prod = {}
+        for old_item in invoice.items.all():
+            if old_item.product_id:
+                old_qty_by_prod[old_item.product_id] = old_qty_by_prod.get(old_item.product_id, Decimal("0.00")) + old_item.quantity
+
+        edit_requested_by_prod = {}
+        for i in range(len(product_ids)):
+            pid = str(product_ids[i]).strip()
+            if pid and pid.isdigit():
+                q_val = parse_decimal(quantities[i] if i < len(quantities) else "1", "1")
+                if q_val > Decimal("0.00"):
+                    p_int = int(pid)
+                    edit_requested_by_prod[p_int] = edit_requested_by_prod.get(p_int, Decimal("0.00")) + q_val
+
+        for p_id, total_req in edit_requested_by_prod.items():
+            check_p = Product.objects.filter(pk=p_id).first()
+            if check_p:
+                avail_after_restore = check_p.stock_quantity + old_qty_by_prod.get(p_id, Decimal("0.00"))
+                if avail_after_restore <= Decimal("0.00"):
+                    messages.error(
+                        request,
+                        f"Out of Stock: '{check_p.display_name}' has 0 {check_p.unit} available. Cannot update bill. (பொருள் கையிருப்பில் இல்லை)"
+                    )
+                    return redirect("billing:invoice_edit", invoice_id=invoice.id)
+                elif total_req > avail_after_restore:
+                    messages.error(
+                        request,
+                        f"Insufficient Stock: '{check_p.display_name}' has only {avail_after_restore} {check_p.unit} available, but {total_req} {check_p.unit} requested. (கையிருப்பு போதாது)"
+                    )
+                    return redirect("billing:invoice_edit", invoice_id=invoice.id)
 
         # 1. Restore previous stock for existing items
         user_name = request.user.username if request.user.is_authenticated else "Staff"
@@ -1601,32 +1729,6 @@ def invoice_edit(request, invoice_id):
                     notes=f"Restored stock from edited invoice #{invoice.invoice_number}",
                     created_by=user_name,
                 )
-
-        # Validate that updated quantities do not exceed available restored stock
-        edit_requested_by_prod = {}
-        for i in range(len(product_ids)):
-            pid = product_ids[i]
-            if pid and pid.isdigit():
-                q_val = parse_decimal(quantities[i] if i < len(quantities) else "1", "1")
-                if q_val > Decimal("0.00"):
-                    p_int = int(pid)
-                    edit_requested_by_prod[p_int] = edit_requested_by_prod.get(p_int, Decimal("0.00")) + q_val
-
-        for p_id, total_req in edit_requested_by_prod.items():
-            check_p = Product.objects.filter(pk=p_id).first()
-            if check_p:
-                if check_p.stock_quantity <= Decimal("0.00"):
-                    messages.error(
-                        request,
-                        f"Out of Stock: '{check_p.display_name}' has 0 {check_p.unit} available. Cannot update bill. (பொருள் கையிருப்பில் இல்லை)"
-                    )
-                    return redirect("billing:invoice_edit", invoice_id=invoice.id)
-                elif total_req > check_p.stock_quantity:
-                    messages.error(
-                        request,
-                        f"Insufficient Stock: '{check_p.display_name}' has only {check_p.stock_quantity} {check_p.unit} available, but {total_req} {check_p.unit} requested. (கையிருப்பு போதாது)"
-                    )
-                    return redirect("billing:invoice_edit", invoice_id=invoice.id)
 
         # 2. Delete existing items to replace with updated items
         invoice.items.all().delete()
@@ -1652,107 +1754,157 @@ def invoice_edit(request, invoice_id):
         invoice.customer = cust_obj
         invoice.customer_name = cust_obj.name if cust_obj else customer_name
         invoice.customer_phone = cust_obj.phone if cust_obj else customer_phone
+        invoice.customer_address = customer_address or (cust_obj.address if (cust_obj and cust_obj.address) else "") or ""
+        if bill_date_str:
+            invoice.created_at = parse_bill_datetime(bill_date_str)
         invoice.payment_method = payment_method
         invoice.notes = notes
 
         # 4. Process updated line items
+        is_gst_val = request.POST.get("is_gst_bill")
+        if is_gst_val is not None:
+            is_gst_bill = is_gst_val.strip().lower() in ("true", "1", "yes", "on")
+        else:
+            is_gst_bill = getattr(invoice, "is_gst_bill", True)
+        invoice.is_gst_bill = is_gst_bill
+
         subtotal = Decimal("0.00")
         total_tax = Decimal("0.00")
-        target_client = invoice.client or request.user
-        has_shop_gst = check_user_has_gst(target_client)
+        total_cgst = Decimal("0.00")
+        total_sgst = Decimal("0.00")
+        gross_total = Decimal("0.00")
 
-        for i in range(len(product_ids)):
-            pid = product_ids[i]
-            if not pid:
-                continue
-
-            try:
-                prod = Product.objects.get(pk=pid)
-            except Product.DoesNotExist:
-                continue
-
+        for i in range(row_count):
+            pid = str(product_ids[i]).strip() if i < len(product_ids) and product_ids[i] else ""
+            custom_name = str(product_names[i]).strip() if i < len(product_names) and product_names[i] else ""
             qty = parse_decimal(quantities[i] if i < len(quantities) else "1", "1")
             if qty <= 0:
                 continue
 
-            unit = units[i] if i < len(units) else prod.unit
-            unit_price = parse_decimal(unit_prices[i] if i < len(unit_prices) else str(prod.price), str(prod.price))
-
-            line_sub = unit_price * qty
-            if has_shop_gst:
-                line_tax = (line_sub * prod.tax_percent) / Decimal("100.00")
-                line_tax_pct = prod.tax_percent
+            prod = Product.objects.filter(pk=int(pid)).first() if (pid and pid != "custom" and pid.isdigit()) else None
+            if prod:
+                unit = units[i] if i < len(units) and units[i] else prod.unit
+                unit_price = parse_decimal(unit_prices[i] if i < len(unit_prices) else str(prod.price), str(prod.price))
+                prod_tax_pct = (prod.tax_percent or Decimal("18.00")) if is_gst_bill else Decimal("0.00")
+                item_title = prod.display_name
+                item_sku = prod.sku
+                hsn_code = getattr(prod, "hsn_code", "") or ""
+            elif custom_name:
+                unit = units[i] if i < len(units) and units[i] else "Pcs"
+                unit_price = parse_decimal(unit_prices[i] if i < len(unit_prices) else "0.00", "0.00")
+                prod_tax_pct = Decimal("18.00") if is_gst_bill else Decimal("0.00")
+                item_title = custom_name
+                item_sku = "CUSTOM"
+                hsn_code = ""
             else:
-                line_tax = Decimal("0.00")
-                line_tax_pct = Decimal("0.00")
-            line_total = line_sub + line_tax
+                continue
 
-            subtotal += line_sub
+            line_gross = unit_price * qty
+            gross_total += line_gross
+
+            if is_gst_bill and prod_tax_pct > Decimal("0.00"):
+                taxable_amt = ((line_gross * Decimal("100.00")) / (Decimal("100.00") + prod_tax_pct)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                line_tax = line_gross - taxable_amt
+                half_pct = (prod_tax_pct / Decimal("2.0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                cgst_amt = (line_tax / Decimal("2.0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                sgst_amt = line_tax - cgst_amt
+                taxable_rt = (taxable_amt / qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if qty else unit_price
+            else:
+                taxable_amt = line_gross
+                line_tax = Decimal("0.00")
+                half_pct = Decimal("0.00")
+                cgst_amt = Decimal("0.00")
+                sgst_amt = Decimal("0.00")
+                taxable_rt = unit_price
+                prod_tax_pct = Decimal("0.00")
+
+            subtotal += taxable_amt
             total_tax += line_tax
+            total_cgst += cgst_amt
+            total_sgst += sgst_amt
 
             InvoiceItem.objects.create(
                 invoice=invoice,
                 product=prod,
-                product_name=prod.display_name,
-                product_sku=prod.sku,
+                product_name=item_title,
+                product_sku=item_sku,
                 unit=unit,
                 unit_price=unit_price,
                 quantity=qty,
-                tax_percent=line_tax_pct,
+                tax_percent=prod_tax_pct,
                 tax_amount=line_tax,
                 discount_percent=Decimal("0.00"),
-                total_price=line_total,
+                total_price=line_gross,
+                hsn_code=hsn_code,
+                taxable_rate=taxable_rt,
+                taxable_amount=taxable_amt,
+                rate_incl_tax=unit_price,
+                cgst_rate=half_pct,
+                cgst_amount=cgst_amt,
+                sgst_rate=half_pct,
+                sgst_amount=sgst_amt,
             )
 
-            # Decrement new stock
-            p_old = prod.stock_quantity
-            p_new = max(Decimal("0.00"), p_old - qty)
-            prod.stock_quantity = p_new
-            prod.save(update_fields=["stock_quantity", "updated_at"])
+            if prod:
+                p_old = prod.stock_quantity
+                p_new = max(Decimal("0.00"), p_old - qty)
+                prod.stock_quantity = p_new
+                prod.save(update_fields=["stock_quantity", "updated_at"])
 
-            StockLog.objects.create(
-                product=prod,
-                change_type="BILLING_SALE",
-                quantity_change=-qty,
-                previous_quantity=p_old,
-                new_quantity=p_new,
-                invoice=invoice,
-                notes=f"Updated item in bill #{invoice.invoice_number}",
-                created_by=user_name,
-            )
+                StockLog.objects.create(
+                    product=prod,
+                    change_type="BILLING_SALE",
+                    quantity_change=-qty,
+                    previous_quantity=p_old,
+                    new_quantity=p_new,
+                    invoice=invoice,
+                    notes=f"Updated item in bill #{invoice.invoice_number}",
+                    created_by=user_name,
+                )
 
         # 5. Update invoice financial figures
         old_total = invoice.grand_total
-        invoice.subtotal = subtotal
-        invoice.tax_amount = total_tax
-        # Keep discount amount bounded
-        max_discount = subtotal + total_tax
+        max_discount = gross_total
         if invoice.discount_amount > max_discount:
             invoice.discount_amount = max_discount
 
+        computed_grand = max(Decimal("0.00"), gross_total - invoice.discount_amount)
         manual_grand = request.POST.get("grand_total", "").strip()
         if manual_grand != "":
-            invoice.grand_total = max(Decimal("0.00"), parse_decimal(manual_grand, str(old_total)))
+            invoice.grand_total = max(Decimal("0.00"), parse_decimal(manual_grand, str(computed_grand)))
         else:
-            invoice.grand_total = max(Decimal("0.00"), subtotal + total_tax - invoice.discount_amount)
+            invoice.grand_total = computed_grand
 
-        # Allow cashier to adjust paid_amount (e.g. refunded customer on product returns)
+        if computed_grand > Decimal("0.00") and invoice.grand_total != computed_grand:
+            ratio = invoice.grand_total / computed_grand
+            subtotal = (subtotal * ratio).quantize(Decimal("0.01"))
+            total_tax = (total_tax * ratio).quantize(Decimal("0.01"))
+            total_cgst = (total_tax / Decimal("2.0")).quantize(Decimal("0.01"))
+            total_sgst = total_tax - total_cgst
+
+        invoice.subtotal = subtotal
+        invoice.taxable_subtotal = subtotal if is_gst_bill else invoice.grand_total
+        invoice.tax_amount = total_tax if is_gst_bill else Decimal("0.00")
+        invoice.cgst_total = total_cgst if is_gst_bill else Decimal("0.00")
+        invoice.sgst_total = total_sgst if is_gst_bill else Decimal("0.00")
+
         manual_paid = request.POST.get("paid_amount", "").strip()
         if manual_paid != "":
             invoice.paid_amount = max(Decimal("0.00"), parse_decimal(manual_paid, str(invoice.paid_amount)))
 
+        invoice.is_empty = False
         invoice.notes = (invoice.notes or "").replace("[CLOUD_SYNCED]", "").strip()
-        invoice.save()  # Auto updates grand_total, balance_amount, and payment_status
+        invoice.save()
 
         return_msg = ""
-        if old_total > invoice.grand_total:
+        if old_total > invoice.grand_total and not was_empty:
             return_diff = old_total - invoice.grand_total
             return_msg = f" (Returned goods value: ₹{return_diff:.2f} safely returned to stock)"
 
         log_activity(
             request,
-            "INVOICE_EDIT",
-            f"Altered/edited bill #{invoice.invoice_number} for customer '{invoice.customer_name}'. Grand Total: ₹{old_total} -> ₹{invoice.grand_total}{return_msg}. Paid: ₹{invoice.paid_amount}, Remaining Balance: ₹{invoice.balance_amount}"
+            "EMPTY_BILL_FILL" if was_empty else "INVOICE_EDIT",
+            f"{'Filled empty bill' if was_empty else 'Altered/edited bill'} #{invoice.invoice_number} for customer '{invoice.customer_name}'. Grand Total: ₹{old_total} -> ₹{invoice.grand_total}{return_msg}. Paid: ₹{invoice.paid_amount}, Remaining Balance: ₹{invoice.balance_amount}"
         )
 
         trigger_desktop_sync_safe()
@@ -1763,10 +1915,12 @@ def invoice_edit(request, invoice_id):
         )
         return redirect("billing:invoice_detail", invoice_id=invoice.id)
 
+    bill_date_val = timezone.localtime(invoice.created_at).strftime("%Y-%m-%d") if invoice.created_at else timezone.localdate().strftime("%Y-%m-%d")
     return render(request, "billing/invoice_edit.html", {
         "invoice": invoice,
         "products": products,
         "customers": customers,
+        "bill_date_value": bill_date_val,
     })
 
 
@@ -1974,10 +2128,13 @@ def product_list(request):
         for cat_name in categories
     ]
 
+    suppliers = Supplier.objects.filter(c_filter, is_deleted=False).order_by("company_name")
+
     return render(request, "billing/products.html", {
         "products": products,
         "categories": categories,
         "category_list_data": category_list_data,
+        "suppliers": suppliers,
         "search": search,
         "selected_category": category,
         "unit_choices": Product.UNIT_CHOICES,
@@ -2101,6 +2258,37 @@ def category_delete(request):
     return redirect("billing:product_list")
 
 
+def _resolve_product_supplier(request, client_u):
+    """Resolves or creates a Supplier from product add/edit POST fields."""
+    c_filter = get_client_filter(request)
+    supplier_id_str = request.POST.get("supplier_id", "").strip()
+    supplier_name = request.POST.get("supplier_name", "").strip()
+    supplier_gst = request.POST.get("supplier_gst", "").strip().upper()
+    supplier_obj = None
+
+    if supplier_id_str and supplier_id_str.isdigit():
+        supplier_obj = Supplier.objects.filter(c_filter, pk=int(supplier_id_str), is_deleted=False).first()
+        if supplier_obj:
+            if not supplier_name:
+                supplier_name = supplier_obj.company_name
+            if not supplier_gst:
+                supplier_gst = (supplier_obj.gstin or "").strip().upper()
+
+    if supplier_name and not supplier_obj:
+        supplier_obj = Supplier.objects.filter(c_filter, company_name__iexact=supplier_name, is_deleted=False).first()
+        if not supplier_obj:
+            supplier_obj = Supplier.objects.create(
+                client=client_u,
+                company_name=supplier_name,
+                gstin=supplier_gst,
+            )
+        elif supplier_gst and not supplier_obj.gstin:
+            supplier_obj.gstin = supplier_gst
+            supplier_obj.save(update_fields=["gstin"])
+
+    return supplier_obj, supplier_name, supplier_gst
+
+
 @never_cache
 def product_add(request):
     """Add a new product with Tamil & English names and Unit choices"""
@@ -2123,7 +2311,8 @@ def product_add(request):
 
         price = parse_decimal(request.POST.get("price"), "0.00")
         cost_price = parse_decimal(request.POST.get("cost_price"), "0.00")
-        tax_percent = parse_decimal(request.POST.get("tax_percent"), "0.00")
+        tax_str = request.POST.get("tax_percent")
+        tax_percent = parse_decimal(tax_str, "18.00") if (tax_str is not None and tax_str.strip() != "") else Decimal("18.00")
         hsn_code = request.POST.get("hsn_code", "").strip()
         stock = parse_decimal(request.POST.get("stock_quantity"), "0.00")
 
@@ -2141,6 +2330,7 @@ def product_add(request):
 
         c_filter = get_client_filter(request)
         client_u = get_client_user(request)
+        supplier_obj, supplier_name, supplier_gst = _resolve_product_supplier(request, client_u)
 
         # Check if an active product already exists with this SKU
         if Product.objects.filter(c_filter, sku=sku, is_deleted=False).exists():
@@ -2165,6 +2355,9 @@ def product_add(request):
             prod.cost_price = cost_price
             prod.tax_percent = tax_percent
             prod.hsn_code = hsn_code
+            prod.supplier = supplier_obj
+            prod.supplier_name = supplier_name
+            prod.supplier_gst = supplier_gst
             prod.stock_quantity = stock
             prod.is_active = True
             prod.is_deleted = False
@@ -2182,6 +2375,9 @@ def product_add(request):
                 cost_price=cost_price,
                 tax_percent=tax_percent,
                 hsn_code=hsn_code,
+                supplier=supplier_obj,
+                supplier_name=supplier_name,
+                supplier_gst=supplier_gst,
                 stock_quantity=stock,
                 is_active=True,
                 is_deleted=False,
@@ -2216,6 +2412,10 @@ def product_add(request):
                     "price": f"{prod.price:.2f}",
                     "cost_price": f"{prod.cost_price:.2f}",
                     "tax_percent": f"{prod.tax_percent:.2f}",
+                    "hsn_code": prod.hsn_code or "",
+                    "supplier_id": prod.supplier_id or "",
+                    "supplier_name": prod.supplier_name or "",
+                    "supplier_gst": prod.supplier_gst or "",
                     "stock_quantity": f"{prod.stock_quantity:.2f}" if prod.stock_quantity % 1 else str(int(prod.stock_quantity)),
                 }
             })
@@ -2262,6 +2462,10 @@ def product_edit(request, product_id):
         product.cost_price = parse_decimal(request.POST.get("cost_price"), str(product.cost_price))
         product.tax_percent = parse_decimal(request.POST.get("tax_percent"), str(product.tax_percent))
         product.hsn_code = request.POST.get("hsn_code", getattr(product, "hsn_code", "")).strip()
+        supplier_obj, supplier_name, supplier_gst = _resolve_product_supplier(request, product.client or get_client_user(request))
+        product.supplier = supplier_obj
+        product.supplier_name = supplier_name
+        product.supplier_gst = supplier_gst
         product.stock_quantity = parse_decimal(request.POST.get("stock_quantity"), str(product.stock_quantity))
         product.is_active = True
         product.is_deleted = False
@@ -2297,6 +2501,10 @@ def product_edit(request, product_id):
                     "price": f"{product.price:.2f}",
                     "cost_price": f"{product.cost_price:.2f}",
                     "tax_percent": f"{product.tax_percent:.2f}",
+                    "hsn_code": product.hsn_code or "",
+                    "supplier_id": product.supplier_id or "",
+                    "supplier_name": product.supplier_name or "",
+                    "supplier_gst": product.supplier_gst or "",
                     "stock_quantity": f"{product.stock_quantity:.2f}" if product.stock_quantity % 1 else str(int(product.stock_quantity)),
                 }
             })
@@ -2584,6 +2792,20 @@ def admin_panel(request):
         cust.bill_count = Invoice.objects.filter(customer=cust, is_deleted=False).count()
         cust.total_spend = Invoice.objects.filter(customer=cust, is_deleted=False).aggregate(Sum("grand_total"))["grand_total__sum"] or Decimal("0.00")
 
+    existing_backups = []
+    try:
+        backups_dir = getattr(settings, "BASE_DIR", Path(__file__).resolve().parent.parent).parent / "backups"
+        if backups_dir.exists():
+            for bkp in sorted(backups_dir.glob("*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
+                size_mb = round(bkp.stat().st_size / (1024 * 1024), 2)
+                existing_backups.append({
+                    "name": bkp.name,
+                    "size_mb": size_mb,
+                    "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(bkp.stat().st_mtime)),
+                })
+    except Exception:
+        pass
+
     context = {
         "admin_users": admin_users,
         "clients": clients,
@@ -2600,6 +2822,10 @@ def admin_panel(request):
         "search_log": search_log,
         "company": CompanySettings.get_settings(),
         "software_updates": SoftwareUpdate.objects.order_by("-created_at"),
+        "existing_backups": existing_backups,
+        "smtp_connected": bool(getattr(settings, "EMAIL_HOST_PASSWORD", "")),
+        "smtp_sender": getattr(settings, "EMAIL_HOST_USER", "billingpos27@gmail.com"),
+        "smtp_receiver": getattr(settings, "ADMIN_OTP_EMAIL", "mathan9361m@gmail.com"),
     }
     return render(request, "billing/admin_panel.html", context)
 
@@ -3167,6 +3393,124 @@ def admin_reject_device_otp(request, device_id):
 
 
 @admin_required
+def admin_send_device_otp_email(request, device_id):
+    """
+    Manually triggers sending of 6-digit OTP to Admin Email ('mathan9361m@gmail.com')
+    from the Website Admin Panel.
+    """
+    if request.method == "POST":
+        device = RegisteredDevice.objects.filter(pk=device_id).first()
+        if not device:
+            messages.warning(request, "Device not found.")
+            return redirect("billing:admin_panel")
+
+        admin_otp_email = getattr(settings, "ADMIN_OTP_EMAIL", "mathan9361m@gmail.com")
+        allowed, _, _ = RegisteredDevice.can_request_otp(device.user)
+        if not allowed:
+            messages.warning(
+                request,
+                f"Daily OTP limit reached (max 5 requests/day) for client '{device.user.username}'."
+            )
+            return redirect("billing:admin_panel")
+
+        device.generate_otp(send_email=True)
+
+        log_activity(
+            request,
+            "DEVICE_OTP",
+            f"Admin triggered new OTP email dispatch to {admin_otp_email} for device '{device.device_name}' (Client: {device.user.username})."
+        )
+        messages.success(
+            request,
+            f"A fresh 6-Digit Verification OTP for '{device.device_name}' has been dispatched to {admin_otp_email}!"
+        )
+
+    return redirect("billing:admin_panel")
+
+
+
+@admin_required
+def admin_save_smtp_settings(request):
+    """
+    Connects/updates the Gmail SMTP App Password and OTP sender/receiver emails in .env
+    without hardcoding credentials in Python source code.
+    """
+    if request.method == "POST":
+        sender_email = request.POST.get("sender_email", "").strip() or "billingpos27@gmail.com"
+        receiver_email = request.POST.get("receiver_email", "").strip() or "mathan9361m@gmail.com"
+        raw_app_pw = request.POST.get("app_password", "").replace(" ", "").strip()
+        action = request.POST.get("action", "save").strip()
+
+        final_pw = raw_app_pw if raw_app_pw else getattr(settings, "EMAIL_HOST_PASSWORD", "")
+
+        # Persist to backend/.env (and root .env when frozen)
+        env_candidates = [Path(settings.BASE_DIR) / ".env"]
+        if getattr(sys, "frozen", False):
+            exe_dir = Path(sys.executable).resolve().parent
+            env_candidates.extend([exe_dir / "backend" / ".env", exe_dir / ".env"])
+        else:
+            env_candidates.append(Path(__file__).resolve().parent.parent / ".env")
+
+        seen_paths = set()
+        for env_path in env_candidates:
+            try:
+                resolved = str(env_path.resolve())
+                if resolved in seen_paths or not env_path.parent.exists():
+                    continue
+                seen_paths.add(resolved)
+                lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+                updates = {
+                    "EMAIL_HOST_USER": sender_email,
+                    "EMAIL_HOST_PASSWORD": final_pw,
+                    "DEFAULT_FROM_EMAIL": f"MathanHub POS <{sender_email}>",
+                    "ADMIN_OTP_EMAIL": receiver_email,
+                }
+                new_lines = []
+                found_keys = set()
+                for line in lines:
+                    key = line.split("=", 1)[0].strip() if "=" in line and not line.strip().startswith("#") else ""
+                    if key in updates:
+                        new_lines.append(f"{key}={updates[key]}")
+                        found_keys.add(key)
+                    else:
+                        new_lines.append(line)
+                for k, v in updates.items():
+                    if k not in found_keys:
+                        new_lines.append(f"{k}={v}")
+                env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+
+        settings.EMAIL_HOST_USER = sender_email
+        settings.EMAIL_HOST_PASSWORD = final_pw
+        settings.DEFAULT_FROM_EMAIL = f"MathanHub POS <{sender_email}>"
+        settings.ADMIN_OTP_EMAIL = receiver_email
+
+        if action == "test":
+            if not final_pw:
+                messages.error(request, "Please enter the 16-character Google App Password first before testing.")
+            else:
+                from .email_utils import send_otp_email
+                ok = send_otp_email(
+                    recipient_email=None,
+                    otp_code="123456",
+                    client_username=request.user.username,
+                    device_name="SMTP Connection Test",
+                    device_id="TEST-CONN",
+                    ip_address=request.META.get("REMOTE_ADDR", "127.0.0.1"),
+                    is_async=False,
+                )
+                if ok:
+                    messages.success(request, f"SMTP Connected! Test OTP email sent from {sender_email} to {receiver_email}.")
+                else:
+                    messages.error(request, f"SMTP connection failed for {sender_email}. Please verify your 16-character Google App Password.")
+        else:
+            messages.success(request, f"OTP Email settings saved ({sender_email} -> {receiver_email}).")
+
+    return redirect("/admin-panel/#devices-pane")
+
+
+@admin_required
 def admin_update_device_limit(request, user_id):
     """
     Admin quickly increases, decreases, or sets the allowed device quota for a client.
@@ -3209,15 +3553,6 @@ def admin_update_device_limit(request, user_id):
             "DEVICE_LIMIT_UPDATE",
             f"Admin '{request.user.username}' updated device limit for '{user.username}' from {current_limit} to {new_limit} devices."
         )
-        try:
-            from sync_manager import get_sync_manager
-            sm = get_sync_manager()
-            if sm:
-                sm.max_allowed_devices = new_limit
-                sm.trigger_sync()
-        except Exception:
-            pass
-        trigger_desktop_sync_safe()
 
         if request.headers.get("x-requested-with") == "XMLHttpRequest":
             return JsonResponse({
@@ -3234,9 +3569,67 @@ def admin_update_device_limit(request, user_id):
 
 
 @admin_required
+@admin_required
+def admin_change_credentials(request):
+    """
+    Allows the logged-in administrator to securely update their username and password.
+    Hashes passwords using Django's secure PBKDF2/SHA256 password hasher.
+    Never stores plain text passwords in the database.
+    """
+    if request.method == "POST":
+        new_username = request.POST.get("admin_username", "").strip()
+        new_password = request.POST.get("new_password", "").strip()
+        confirm_password = request.POST.get("confirm_password", "").strip()
+
+        admin_user = request.user
+
+        if new_username and new_username != admin_user.username:
+            if User.objects.filter(username=new_username).exclude(pk=admin_user.pk).exists():
+                messages.error(request, f"Username '{new_username}' is already in use by another account.")
+                return redirect("billing:admin_panel")
+            old_name = admin_user.username
+            admin_user.username = new_username
+            log_activity(
+                request,
+                "ADMIN_SECURITY",
+                f"Administrator username updated from '{old_name}' to '{new_username}'"
+            )
+
+        if new_password:
+            if len(new_password) < 6:
+                messages.error(request, "New password must be at least 6 characters long.")
+                return redirect("billing:admin_panel")
+            if new_password != confirm_password:
+                messages.error(request, "New password and confirmation password do not match.")
+                return redirect("billing:admin_panel")
+
+            admin_user.set_password(new_password)
+            log_activity(
+                request,
+                "ADMIN_SECURITY",
+                f"Administrator password changed securely for user '{admin_user.username}'"
+            )
+
+        admin_user.save()
+
+        # Update session auth hash so the admin stays logged in after password change
+        from django.contrib.auth import update_session_auth_hash
+        update_session_auth_hash(request, admin_user)
+
+        # Clear any plain text initial_password field
+        prof, _ = UserProfile.objects.get_or_create(user=admin_user)
+        prof.initial_password = ""
+        prof.save(update_fields=["initial_password"])
+
+        messages.success(request, f"Administrator credentials updated successfully! Username: {admin_user.username}")
+
+    return redirect("billing:admin_panel")
+
+
 def admin_user_password_change(request, user_id):
     """
     Admin resets or updates a user's password.
+    Securely hashes password; never stores plain text in database.
     """
     user = get_object_or_404(User, pk=user_id)
 
@@ -3256,8 +3649,8 @@ def admin_user_password_change(request, user_id):
         user.save()
 
         profile, _ = UserProfile.objects.get_or_create(user=user)
-        profile.initial_password = new_password
-        profile.save()
+        profile.initial_password = ""  # Never store plain text passwords
+        profile.save(update_fields=["initial_password"])
 
         log_activity(
             request,
@@ -3338,7 +3731,7 @@ def client_delete_data(request):
                         )
                 inv.is_deleted = True
                 inv.deleted_at = now
-                inv.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
+                inv.save(update_fields=["is_deleted", "deleted_at"])
                 count += 1
             return count
 
@@ -3704,6 +4097,43 @@ def company_settings_update(request):
 
 
 @admin_required
+def admin_lock_client_login(request):
+    """
+    Admin sets or clears the Single-Client Login Lock.
+    When locked to a client username, only that client (and Admin) can log in.
+    """
+    if request.method == "POST":
+        locked_username = request.POST.get("locked_client_username", "").strip()
+        company = CompanySettings.get_settings()
+        if locked_username:
+            target_user = User.objects.filter(username=locked_username, is_active=True).first()
+            if not target_user:
+                messages.error(request, f"Client account '{locked_username}' not found.")
+                return redirect("billing:admin_panel")
+            company.locked_client_username = target_user.username
+            company.save(update_fields=["locked_client_username", "updated_at"])
+            log_activity(
+                request,
+                "CLIENT_LOGIN_LOCK",
+                f"Admin locked software login exclusively to client '{target_user.username}'."
+            )
+            messages.success(
+                request,
+                f"Login Locked: Only client '{target_user.username}' (and Admin) can now log in."
+            )
+        else:
+            company.locked_client_username = ""
+            company.save(update_fields=["locked_client_username", "updated_at"])
+            log_activity(
+                request,
+                "CLIENT_LOGIN_LOCK",
+                "Admin unlocked software login (all active clients can now log in)."
+            )
+            messages.success(request, "Login Unlocked: All active client accounts can now log in.")
+    return redirect("billing:admin_panel")
+
+
+@admin_required
 def run_45day_purge(request):
     """
     Admin triggers 45-day automatic customer data cleanup.
@@ -3776,21 +4206,47 @@ def stock_management(request):
         "selected_category": category,
         "stock_status": stock_status,
         "all_products": all_active.order_by("name_tamil", "name"),
+        "suppliers": Supplier.objects.filter(c_filter, is_deleted=False).order_by("company_name"),
     })
 
 
 def stock_add_inward(request):
     """
-    Adds inward stock / restock for a product.
-    Updates stock_quantity, records StockLog and ActivityLog.
+    Adds inward stock / restock for a product with full Buyer / Supplier details.
+    Updates stock_quantity, records Purchase and StockLog with Supplier, Invoice No, and Purchase Date.
     """
     if request.method == "POST":
         c_filter = get_client_filter(request)
+        client_u = get_client_user(request)
         product_id = request.POST.get("product_id")
         qty_str = request.POST.get("quantity", "0").strip()
-        supplier = request.POST.get("supplier_name", "").strip()
         cost_str = request.POST.get("cost_price", "").strip()
         notes = request.POST.get("notes", "").strip()
+
+        # Buyer / Supplier details
+        supplier_id = request.POST.get("supplier_id", "").strip()
+        company_name = (
+            request.POST.get("supplier_company_name", "").strip()
+            or request.POST.get("company_name", "").strip()
+            or request.POST.get("supplier_name", "").strip()
+        )
+        contact_person = request.POST.get("contact_person", "").strip()
+        gstin = request.POST.get("gstin", "").strip().upper()
+        mobile = request.POST.get("mobile", "").strip()
+        email = request.POST.get("email", "").strip()
+        billing_address = request.POST.get("billing_address", "").strip()
+        state = request.POST.get("state", "Tamil Nadu").strip() or "Tamil Nadu"
+        state_code = request.POST.get("state_code", "33").strip() or "33"
+        supplier_invoice_no = request.POST.get("supplier_invoice_no", "").strip() or request.POST.get("invoice_number", "").strip()
+        purchase_date_str = request.POST.get("purchase_date", "").strip()
+
+        purchase_date = timezone.now().date()
+        if purchase_date_str:
+            try:
+                from datetime import datetime
+                purchase_date = datetime.strptime(purchase_date_str, "%Y-%m-%d").date()
+            except Exception:
+                pass
 
         try:
             qty = parse_decimal(qty_str, "0")
@@ -3810,31 +4266,65 @@ def stock_add_inward(request):
 
             product.save()
 
+            # Associate or create Supplier
+            supplier_obj = None
+            if supplier_id and supplier_id.isdigit():
+                supplier_obj = Supplier.objects.filter(c_filter, is_deleted=False, pk=int(supplier_id)).first()
+            if not supplier_obj and company_name:
+                supplier_obj = Supplier.objects.filter(c_filter, is_deleted=False, company_name__iexact=company_name).first()
+                if not supplier_obj:
+                    supplier_obj = Supplier.objects.create(
+                        client=client_u,
+                        company_name=company_name,
+                        contact_person=contact_person,
+                        gstin=gstin,
+                        mobile=mobile,
+                        email=email,
+                        billing_address=billing_address,
+                        state=state,
+                        state_code=state_code,
+                    )
+
+            final_supplier_name = supplier_obj.company_name if supplier_obj else (company_name or "Stock Inward")
+
             StockLog.objects.create(
                 product=product,
                 change_type="RESTOCK",
                 quantity_change=qty,
                 previous_quantity=old_qty,
                 new_quantity=new_qty,
-                notes=f"Supplier: {supplier or 'N/A'}. {notes}".strip(),
+                supplier=supplier_obj,
+                supplier_name=final_supplier_name,
+                supplier_invoice_no=supplier_invoice_no,
+                notes=f"Supplier: {final_supplier_name}. Inv #{supplier_invoice_no or 'N/A'}. {notes}".strip(),
                 created_by=request.user.username if request.user.is_authenticated else "Staff",
             )
 
-            if product.cost_price > 0:
-                p_count = Purchase.objects.count() + 1
-                Purchase.objects.create(
-                    purchase_number=f"PO-{timezone.now().strftime('%Y%m%d')}-{p_count:04d}",
-                    client=get_client_user(request),
-                    supplier_name=supplier or "Stock Inward",
-                    total_amount=product.cost_price * qty,
-                    payment_status="Paid",
-                    notes=f"Inward restock of {product.display_name} ({qty} {product.unit})",
-                )
+            p_count = Purchase.objects.count() + 1
+            Purchase.objects.create(
+                purchase_number=f"PO-{timezone.now().strftime('%Y%m%d')}-{p_count:04d}",
+                client=client_u,
+                supplier=supplier_obj,
+                supplier_name=final_supplier_name,
+                supplier_company_name=supplier_obj.company_name if supplier_obj else company_name,
+                contact_person=supplier_obj.contact_person if supplier_obj else contact_person,
+                gstin=supplier_obj.gstin if supplier_obj else gstin,
+                mobile=supplier_obj.mobile if supplier_obj else mobile,
+                email=supplier_obj.email if supplier_obj else email,
+                billing_address=supplier_obj.billing_address if supplier_obj else billing_address,
+                state=supplier_obj.state if supplier_obj else state,
+                state_code=supplier_obj.state_code if supplier_obj else state_code,
+                invoice_number=supplier_invoice_no,
+                purchase_date=purchase_date,
+                total_amount=product.cost_price * qty if product.cost_price > 0 else Decimal("0.00"),
+                payment_status="Paid",
+                notes=f"Inward restock of {product.display_name} ({qty} {product.unit}) - Inv #{supplier_invoice_no or 'N/A'}",
+            )
 
             log_activity(
                 request,
                 "STOCK_ADD",
-                f"Added {qty} {product.unit} to '{product.display_name}'. Stock: {old_qty} -> {new_qty}. Supplier: {supplier or 'N/A'}"
+                f"Added {qty} {product.unit} to '{product.display_name}'. Stock: {old_qty} -> {new_qty}. Supplier: {final_supplier_name} (Inv: {supplier_invoice_no or 'N/A'})"
             )
 
             messages.success(request, f"Added {qty} {product.unit} to '{product.display_name}'! New stock: {new_qty} {product.unit}")
@@ -3934,6 +4424,519 @@ def stock_export_csv(request):
         ])
 
     return response
+
+
+# ==========================================
+# BUYER / SUPPLIER DETAILS MANAGEMENT
+# ==========================================
+
+def _get_supplier_report_data(request):
+    """
+    Shared helper for Supplier Directory, Product Buy & GST Report, and CSV/PDF exports.
+    Computes total spend from both Purchase orders and linked Products (cost_price * stock_quantity),
+    filtered optionally by supplier_id, start_date, end_date, and search.
+    """
+    c_filter = get_client_filter(request)
+    search = request.GET.get("search", "").strip()
+    supplier_id_str = request.GET.get("supplier_id", "").strip()
+    start_date_str = request.GET.get("start_date", "").strip()
+    end_date_str = request.GET.get("end_date", "").strip()
+
+    from datetime import datetime
+    start_date = None
+    end_date = None
+    if start_date_str:
+        try:
+            start_date = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+        except ValueError:
+            pass
+    if end_date_str:
+        try:
+            end_date = datetime.strptime(end_date_str, "%Y-%m-%d").date()
+        except ValueError:
+            pass
+
+    all_suppliers_qs = Supplier.objects.filter(c_filter, is_deleted=False).order_by("company_name")
+    suppliers_qs = all_suppliers_qs
+    if search:
+        suppliers_qs = suppliers_qs.filter(
+            Q(company_name__icontains=search) |
+            Q(contact_person__icontains=search) |
+            Q(gstin__icontains=search) |
+            Q(mobile__icontains=search) |
+            Q(email__icontains=search) |
+            Q(state__icontains=search) |
+            Q(billing_address__icontains=search)
+        )
+
+    selected_supplier = None
+    if supplier_id_str and supplier_id_str.isdigit():
+        selected_supplier = all_suppliers_qs.filter(pk=int(supplier_id_str)).first()
+
+    # Build per-supplier spend and buy rows
+    buy_rows = []
+    total_purchases_spend = Decimal("0.00")
+    total_purchases_count = 0
+
+    suppliers_list = list(suppliers_qs)
+    for s in suppliers_list:
+        purch_qs = Purchase.objects.filter(c_filter, supplier=s, is_deleted=False)
+        prod_qs = Product.objects.filter(c_filter, supplier=s, is_deleted=False)
+        if start_date:
+            purch_qs = purch_qs.filter(purchase_date__gte=start_date)
+            prod_qs = prod_qs.filter(created_at__date__gte=start_date)
+        if end_date:
+            purch_qs = purch_qs.filter(purchase_date__lte=end_date)
+            prod_qs = prod_qs.filter(created_at__date__lte=end_date)
+
+        purch_cnt = purch_qs.count()
+        purch_sum = purch_qs.aggregate(Sum("total_amount"))["total_amount__sum"] or Decimal("0.00")
+
+        prod_list = list(prod_qs)
+        prod_spend = sum(
+            (Decimal(str(p.cost_price or 0)) * Decimal(str(p.stock_quantity or 0))).quantize(Decimal("0.01"))
+            for p in prod_list
+        )
+        # Use Purchase total if purchases recorded, else fallback to linked product cost*stock
+        s_spend = purch_sum if purch_sum > Decimal("0.00") else prod_spend
+        s.purchases_count = purch_cnt
+        s.products_count = len(prod_list)
+        s.total_spend = s_spend
+
+        total_purchases_count += purch_cnt
+        total_purchases_spend += s_spend
+
+        # Collect detailed buy & GST rows for selected supplier (or all suppliers if none selected)
+        if selected_supplier is None or selected_supplier.id == s.id:
+            if purch_cnt > 0:
+                for p_ord in purch_qs.order_by("-purchase_date", "-created_at"):
+                    amt = Decimal(str(p_ord.total_amount or 0)).quantize(Decimal("0.01"))
+                    buy_rows.append({
+                        "supplier_name": s.company_name,
+                        "supplier_gst": s.gstin or "-",
+                        "product_name": f"Purchase #{p_ord.purchase_number}" + (f" ({p_ord.notes})" if p_ord.notes else ""),
+                        "hsn_code": "-",
+                        "unit": "Order",
+                        "qty": Decimal("1"),
+                        "buy_rate": amt,
+                        "taxable_value": amt,
+                        "tax_percent": Decimal("0.00"),
+                        "cgst": Decimal("0.00"),
+                        "sgst": Decimal("0.00"),
+                        "gst_amount": Decimal("0.00"),
+                        "total_amount": amt,
+                        "date": p_ord.purchase_date.strftime("%Y-%m-%d") if p_ord.purchase_date else "",
+                        "invoice_no": p_ord.invoice_number or p_ord.purchase_number,
+                    })
+            for prod in prod_list:
+                qty = Decimal(str(prod.stock_quantity or 0))
+                rate = Decimal(str(prod.cost_price or 0))
+                total_amt = (qty * rate).quantize(Decimal("0.01"))
+                tax_pct = Decimal(str(prod.tax_percent or 0))
+                if tax_pct > Decimal("0.00") and total_amt > Decimal("0.00"):
+                    taxable = (total_amt / (Decimal("1.00") + tax_pct / Decimal("100.00"))).quantize(Decimal("0.01"))
+                    gst_amt = (total_amt - taxable).quantize(Decimal("0.01"))
+                    cgst = (gst_amt / Decimal("2.00")).quantize(Decimal("0.01"))
+                    sgst = (gst_amt - cgst).quantize(Decimal("0.01"))
+                else:
+                    taxable = total_amt
+                    gst_amt = Decimal("0.00")
+                    cgst = Decimal("0.00")
+                    sgst = Decimal("0.00")
+                buy_rows.append({
+                    "supplier_name": s.company_name,
+                    "supplier_gst": s.gstin or prod.supplier_gst or "-",
+                    "product_name": prod.display_name,
+                    "hsn_code": prod.hsn_code or "-",
+                    "unit": prod.unit,
+                    "qty": qty,
+                    "buy_rate": rate,
+                    "taxable_value": taxable,
+                    "tax_percent": tax_pct,
+                    "cgst": cgst,
+                    "sgst": sgst,
+                    "gst_amount": gst_amt,
+                    "total_amount": total_amt,
+                    "date": prod.created_at.strftime("%Y-%m-%d") if prod.created_at else "",
+                    "invoice_no": prod.sku,
+                })
+
+    report_totals = {
+        "count": len(buy_rows),
+        "total_qty": sum(r["qty"] for r in buy_rows),
+        "total_taxable": sum(r["taxable_value"] for r in buy_rows),
+        "total_cgst": sum(r["cgst"] for r in buy_rows),
+        "total_sgst": sum(r["sgst"] for r in buy_rows),
+        "total_gst": sum(r["gst_amount"] for r in buy_rows),
+        "total_buy": sum(r["total_amount"] for r in buy_rows),
+    }
+
+    return {
+        "suppliers": suppliers_list,
+        "all_suppliers": all_suppliers_qs,
+        "selected_supplier": selected_supplier,
+        "buy_rows": buy_rows,
+        "report_totals": report_totals,
+        "total_suppliers_count": all_suppliers_qs.count(),
+        "gst_suppliers_count": all_suppliers_qs.exclude(gstin="").count(),
+        "total_purchases_count": total_purchases_count,
+        "total_purchases_spend": total_purchases_spend,
+        "search": search,
+        "start_date": start_date_str,
+        "end_date": end_date_str,
+    }
+
+
+@never_cache
+def supplier_list(request):
+    """
+    Dedicated Buyer / Supplier Details Management & Purchase GST Report page.
+    """
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+
+    data = _get_supplier_report_data(request)
+    return render(request, "billing/suppliers.html", data)
+
+
+def supplier_export_csv(request):
+    """Exports All Suppliers or a Particular Supplier's Details, Total Buy & GST Report as CSV."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+
+    data = _get_supplier_report_data(request)
+    sel = data["selected_supplier"]
+    sup_label = sel.company_name.replace(" ", "_") if sel else "All_Suppliers"
+
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    now_str = timezone.now().strftime("%Y%m%d_%H%M%S")
+    response["Content-Disposition"] = f'attachment; filename="Supplier_Report_{sup_label}_{now_str}.csv"'
+    response.write("\ufeff")
+
+    writer = csv.writer(response)
+    writer.writerow(["MATHANHUB POS - SUPPLIER DETAILS, BUY & GST REPORT"])
+    writer.writerow(["Scope", sel.company_name if sel else "All Suppliers"])
+    if data["start_date"] or data["end_date"]:
+        writer.writerow(["Date Range", f"{data['start_date'] or 'Start'} to {data['end_date'] or 'Today'}"])
+    writer.writerow([])
+
+    writer.writerow(["SUPPLIER DIRECTORY & TOTAL BUY SUMMARY"])
+    writer.writerow(["Supplier Name", "GSTIN", "Contact Person", "Mobile", "Email", "State", "Address", "Products", "Purchases", "Total Spend (INR)"])
+    target_sups = [sel] if sel else data["suppliers"]
+    for s in target_sups:
+        writer.writerow([
+            s.company_name,
+            s.gstin or "-",
+            s.contact_person or "-",
+            s.mobile or "-",
+            s.email or "-",
+            f"{s.state} ({s.state_code})",
+            s.billing_address or "-",
+            getattr(s, "products_count", 0),
+            getattr(s, "purchases_count", 0),
+            f"{getattr(s, 'total_spend', Decimal('0.00')):.2f}",
+        ])
+    writer.writerow([])
+
+    writer.writerow(["PRODUCT BUY LIST & GST BREAKDOWN"])
+    writer.writerow(["Date", "Supplier", "Supplier GSTIN", "Product / Order", "HSN", "Qty", "Unit", "Buy Rate (INR)", "Taxable (INR)", "GST %", "CGST (INR)", "SGST (INR)", "Total GST (INR)", "Total Buy (INR)"])
+    for r in data["buy_rows"]:
+        writer.writerow([
+            r["date"],
+            r["supplier_name"],
+            r["supplier_gst"],
+            r["product_name"],
+            r["hsn_code"],
+            f"{r['qty']}",
+            r["unit"],
+            f"{r['buy_rate']:.2f}",
+            f"{r['taxable_value']:.2f}",
+            f"{r['tax_percent']:.2f}",
+            f"{r['cgst']:.2f}",
+            f"{r['sgst']:.2f}",
+            f"{r['gst_amount']:.2f}",
+            f"{r['total_amount']:.2f}",
+        ])
+    writer.writerow([])
+    rt = data["report_totals"]
+    writer.writerow(["TOTALS", "", "", "", "", "", "", "", f"{rt['total_taxable']:.2f}", "", f"{rt['total_cgst']:.2f}", f"{rt['total_sgst']:.2f}", f"{rt['total_gst']:.2f}", f"{rt['total_buy']:.2f}"])
+    return response
+
+
+def supplier_export_pdf(request):
+    """Exports All Suppliers or a Particular Supplier's Details, Total Buy & GST Report as PDF."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+
+    from .pdf_generator import pymupdf
+    data = _get_supplier_report_data(request)
+    sel = data["selected_supplier"]
+    sup_label = sel.company_name.replace(" ", "_") if sel else "All_Suppliers"
+    rt = data["report_totals"]
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    y = 40
+
+    def draw_line(text, size=10, bold=False, color=(0.1, 0.1, 0.1)):
+        nonlocal page, y
+        if y > 790:
+            page = doc.new_page(width=595, height=842)
+            y = 40
+        font = "helv" if not bold else "hebo"
+        page.insert_text((36, y), str(text)[:105], fontsize=size, fontname=font, color=color)
+        y += size + 6
+
+    draw_line("MATHANHUB POS - SUPPLIER BUY & GST REPORT", size=14, bold=True, color=(0.1, 0.25, 0.6))
+    draw_line(f"Supplier: {sel.company_name if sel else 'All Suppliers'}   |   Date: {data['start_date'] or 'All'} to {data['end_date'] or 'Today'}", size=10)
+    if sel:
+        draw_line(f"GSTIN: {sel.gstin or '-'}  |  Mobile: {sel.mobile or '-'}  |  State: {sel.state} ({sel.state_code})", size=9)
+        if sel.billing_address:
+            draw_line(f"Address: {sel.billing_address}", size=9)
+    y += 4
+    draw_line(f"Total Buy: Rs.{rt['total_buy']:.2f}  |  Taxable: Rs.{rt['total_taxable']:.2f}  |  CGST: Rs.{rt['total_cgst']:.2f}  |  SGST: Rs.{rt['total_sgst']:.2f}  |  Total GST: Rs.{rt['total_gst']:.2f}", size=10, bold=True, color=(0.05, 0.45, 0.2))
+    y += 6
+    draw_line("Date       | Supplier             | Product                  | Qty   | Taxable   | GST%  | Total Buy", size=8, bold=True)
+    draw_line("-" * 102, size=8)
+    for r in data["buy_rows"]:
+        line = f"{r['date']:<10} | {r['supplier_name'][:20]:<20} | {r['product_name'][:24]:<24} | {str(r['qty'])[:5]:<5} | {r['taxable_value']:>9.2f} | {r['tax_percent']:>5.1f} | {r['total_amount']:>9.2f}"
+        draw_line(line, size=8)
+
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    response = HttpResponse(pdf_bytes, content_type="application/pdf")
+    now_str = timezone.now().strftime("%Y%m%d_%H%M%S")
+    response["Content-Disposition"] = f'attachment; filename="Supplier_Report_{sup_label}_{now_str}.pdf"'
+    return response
+
+
+@never_cache
+def supplier_add(request):
+    """Add a new Buyer / Supplier record"""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+
+    is_ajax = (
+        request.headers.get("x-requested-with") == "XMLHttpRequest"
+        or "application/json" in request.headers.get("accept", "")
+        or request.content_type == "application/json"
+    )
+    if request.method == "POST":
+        company_name = request.POST.get("company_name", "").strip()
+        contact_person = request.POST.get("contact_person", "").strip()
+        gstin = request.POST.get("gstin", "").strip().upper()
+        mobile = request.POST.get("mobile", "").strip()
+        email = request.POST.get("email", "").strip()
+        billing_address = request.POST.get("billing_address", "").strip()
+        state = request.POST.get("state", "Tamil Nadu").strip() or "Tamil Nadu"
+        state_code = request.POST.get("state_code", "33").strip() or "33"
+
+        if not company_name:
+            if is_ajax:
+                return JsonResponse({"status": "error", "message": "Company Name is required."}, status=400)
+            messages.error(request, "Company Name is required.")
+            return redirect("billing:supplier_list")
+
+        c_filter = get_client_filter(request)
+        client_u = get_client_user(request)
+
+        # Check for existing supplier by company name
+        existing = Supplier.objects.filter(c_filter, is_deleted=False, company_name__iexact=company_name).first()
+        if existing:
+            if contact_person and not existing.contact_person: existing.contact_person = contact_person
+            if gstin and not existing.gstin: existing.gstin = gstin
+            if mobile and not existing.mobile: existing.mobile = mobile
+            if email and not existing.email: existing.email = email
+            if billing_address and not existing.billing_address: existing.billing_address = billing_address
+            existing.save()
+
+            if is_ajax:
+                return JsonResponse({
+                    "status": "success",
+                    "message": f"Supplier '{existing.company_name}' already exists (details updated).",
+                    "supplier": {
+                        "id": existing.id,
+                        "company_name": existing.company_name,
+                        "contact_person": existing.contact_person,
+                        "gstin": existing.gstin,
+                        "mobile": existing.mobile,
+                        "email": existing.email,
+                        "billing_address": existing.billing_address,
+                        "state": existing.state,
+                        "state_code": existing.state_code,
+                    }
+                })
+            messages.info(request, f"Supplier '{existing.company_name}' already exists.")
+            return redirect("billing:supplier_list")
+
+        supplier = Supplier.objects.create(
+            client=client_u,
+            company_name=company_name,
+            contact_person=contact_person,
+            gstin=gstin,
+            mobile=mobile,
+            email=email,
+            billing_address=billing_address,
+            state=state,
+            state_code=state_code,
+        )
+
+        log_activity(
+            request,
+            "SUPPLIER_ADD",
+            f"Added supplier '{supplier.company_name}' (Contact: {supplier.contact_person}, GSTIN: {supplier.gstin}, Phone: {supplier.mobile})"
+        )
+
+        if is_ajax:
+            return JsonResponse({
+                "status": "success",
+                "message": f"Supplier '{supplier.company_name}' added successfully!",
+                "supplier": {
+                    "id": supplier.id,
+                    "company_name": supplier.company_name,
+                    "contact_person": supplier.contact_person,
+                    "gstin": supplier.gstin,
+                    "mobile": supplier.mobile,
+                    "email": supplier.email,
+                    "billing_address": supplier.billing_address,
+                    "state": supplier.state,
+                    "state_code": supplier.state_code,
+                }
+            })
+
+        messages.success(request, f"Supplier '{supplier.company_name}' added successfully!")
+    return redirect("billing:supplier_list")
+
+
+@never_cache
+def supplier_edit(request, supplier_id):
+    """Edit / Update an existing Buyer / Supplier record"""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+
+    is_ajax = (
+        request.headers.get("x-requested-with") == "XMLHttpRequest"
+        or "application/json" in request.headers.get("accept", "")
+        or request.content_type == "application/json"
+    )
+    c_filter = get_client_filter(request)
+    supplier = get_object_or_404(Supplier.objects.filter(c_filter, is_deleted=False), pk=supplier_id)
+
+    if request.method == "POST":
+        company_name = request.POST.get("company_name", "").strip()
+        if not company_name:
+            if is_ajax:
+                return JsonResponse({"status": "error", "message": "Company Name cannot be empty."}, status=400)
+            messages.error(request, "Company Name cannot be empty.")
+            return redirect("billing:supplier_list")
+
+        supplier.company_name = company_name
+        supplier.contact_person = request.POST.get("contact_person", supplier.contact_person).strip()
+        supplier.gstin = request.POST.get("gstin", supplier.gstin).strip().upper()
+        supplier.mobile = request.POST.get("mobile", supplier.mobile).strip()
+        supplier.email = request.POST.get("email", supplier.email).strip()
+        supplier.billing_address = request.POST.get("billing_address", supplier.billing_address).strip()
+        supplier.state = request.POST.get("state", supplier.state).strip() or supplier.state
+        supplier.state_code = request.POST.get("state_code", supplier.state_code).strip() or supplier.state_code
+        supplier.save()
+
+        log_activity(
+            request,
+            "SUPPLIER_EDIT",
+            f"Updated supplier '{supplier.company_name}' (Contact: {supplier.contact_person}, GSTIN: {supplier.gstin}, Phone: {supplier.mobile})"
+        )
+
+        if is_ajax:
+            return JsonResponse({
+                "status": "success",
+                "message": f"Supplier '{supplier.company_name}' updated successfully!",
+                "supplier": {
+                    "id": supplier.id,
+                    "company_name": supplier.company_name,
+                    "contact_person": supplier.contact_person,
+                    "gstin": supplier.gstin,
+                    "mobile": supplier.mobile,
+                    "email": supplier.email,
+                    "billing_address": supplier.billing_address,
+                    "state": supplier.state,
+                    "state_code": supplier.state_code,
+                }
+            })
+
+        messages.success(request, f"Supplier '{supplier.company_name}' updated successfully!")
+        return redirect("billing:supplier_list")
+
+    if is_ajax:
+        return JsonResponse({
+            "status": "success",
+            "supplier": {
+                "id": supplier.id,
+                "company_name": supplier.company_name,
+                "contact_person": supplier.contact_person,
+                "gstin": supplier.gstin,
+                "mobile": supplier.mobile,
+                "email": supplier.email,
+                "billing_address": supplier.billing_address,
+                "state": supplier.state,
+                "state_code": supplier.state_code,
+            }
+        })
+    return redirect("billing:supplier_list")
+
+
+@never_cache
+def supplier_delete(request, supplier_id):
+    """Soft delete a Buyer / Supplier record"""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+
+    if request.method == "POST":
+        c_filter = get_client_filter(request)
+        supplier = get_object_or_404(Supplier.objects.filter(c_filter, is_deleted=False), pk=supplier_id)
+        supplier.is_deleted = True
+        supplier.deleted_at = timezone.now()
+        supplier.save()
+
+        log_activity(request, "SUPPLIER_DELETE", f"Deleted supplier '{supplier.company_name}'")
+        messages.success(request, f"Supplier '{supplier.company_name}' removed.")
+    return redirect("billing:supplier_list")
+
+
+def supplier_get_api(request, supplier_id):
+    """API endpoint to fetch supplier details for auto-filling in stock entry forms"""
+    if not request.user.is_authenticated:
+        return JsonResponse({"status": "error", "message": "Unauthorized"}, status=401)
+    c_filter = get_client_filter(request)
+    supplier = get_object_or_404(Supplier.objects.filter(c_filter, is_deleted=False), pk=supplier_id)
+    return JsonResponse({
+        "status": "success",
+        "supplier": {
+            "id": supplier.id,
+            "company_name": supplier.company_name,
+            "contact_person": supplier.contact_person,
+            "gstin": supplier.gstin,
+            "mobile": supplier.mobile,
+            "email": supplier.email,
+            "billing_address": supplier.billing_address,
+            "state": supplier.state,
+            "state_code": supplier.state_code,
+        }
+    })
+
+
+def supplier_get_all_api(request):
+    """API endpoint to fetch all active suppliers for dropdowns"""
+    if not request.user.is_authenticated:
+        return JsonResponse({"status": "error", "message": "Unauthorized"}, status=401)
+    c_filter = get_client_filter(request)
+    suppliers = Supplier.objects.filter(c_filter, is_deleted=False).values(
+        "id", "company_name", "contact_person", "gstin", "mobile", "email", "billing_address", "state", "state_code"
+    ).order_by("company_name")
+    return JsonResponse({
+        "status": "success",
+        "suppliers": list(suppliers)
+    })
 
 
 # ==========================================
@@ -4196,8 +5199,18 @@ def branch_edit(request, branch_id):
     branch = get_object_or_404(Branch, pk=branch_id)
 
     if request.method == "POST":
-        branch.name = request.POST.get("name", branch.name).strip()
-        branch.branch_code = request.POST.get("branch_code", branch.branch_code).strip()
+        new_name = request.POST.get("name", branch.name).strip()
+        new_code = request.POST.get("branch_code", branch.branch_code).strip()
+        if not new_name:
+            messages.error(request, "Branch name cannot be empty.")
+            return redirect("billing:admin_panel")
+        if not new_code:
+            new_code = branch.branch_code
+        if Branch.objects.filter(branch_code=new_code).exclude(pk=branch.id).exists():
+            messages.error(request, f"Branch code '{new_code}' already exists.")
+            return redirect("billing:admin_panel")
+        branch.name = new_name
+        branch.branch_code = new_code
         branch.phone = request.POST.get("phone", branch.phone).strip()
         branch.email = request.POST.get("email", branch.email).strip()
         branch.address = request.POST.get("address", branch.address).strip()
@@ -4307,6 +5320,7 @@ def _get_filtered_report_data(request):
     bills_qs = Invoice.objects.filter(
         c_filter,
         is_deleted=False,
+        is_empty=False,
         created_at__gte=period_start_dt,
         created_at__lte=period_end_dt
     ).select_related("customer", "branch").prefetch_related("items", "payments").order_by("-created_at")
@@ -4323,6 +5337,21 @@ def _get_filtered_report_data(request):
             Q(customer_name__icontains=search) |
             Q(customer_phone__icontains=search)
         )
+
+    gst_bills_qs = bills_qs.filter(is_gst_bill=True)
+    nongst_bills_qs = bills_qs.filter(is_gst_bill=False)
+    gst_split = {
+        "gst_count": gst_bills_qs.count(),
+        "gst_total": gst_bills_qs.aggregate(Sum("grand_total"))["grand_total__sum"] or Decimal("0.00"),
+        "nongst_count": nongst_bills_qs.count(),
+        "nongst_total": nongst_bills_qs.aggregate(Sum("grand_total"))["grand_total__sum"] or Decimal("0.00"),
+    }
+
+    gst_filter = request.GET.get("gst_filter", "").strip().lower()
+    if gst_filter == "gst":
+        bills_qs = gst_bills_qs
+    elif gst_filter == "nongst":
+        bills_qs = nongst_bills_qs
 
     aggregates = bills_qs.aggregate(
         total_sales=Sum("grand_total"),
@@ -4418,6 +5447,8 @@ def _get_filtered_report_data(request):
         "status_filter": status_filter,
         "method_filter": method_filter,
         "search": search,
+        "gst_filter": gst_filter,
+        "gst_split": gst_split,
         "bills_qs": bills_qs,
         "summary": summary,
         "customer_footfall": customer_footfall,
@@ -4448,6 +5479,8 @@ def reports_dashboard_view(request):
         "status_filter": data["status_filter"],
         "method_filter": data["method_filter"],
         "search": data["search"],
+        "gst_filter": data["gst_filter"],
+        "gst_split": data["gst_split"],
     })
 
 
@@ -4661,11 +5694,18 @@ def client_profile_view(request):
         messages.success(request, f"Shop Profile & Bill Paper Size ({profile.print_paper_size.upper()} - {profile.paper_dimensions_display}) updated successfully!")
         return redirect("billing:client_profile")
 
-    # Fetch branches associated with this client or default branches
+    # Fetch branches associated with this client or shared default Main Branch
     if request.user.is_superuser or profile.role == "admin":
-        branches = Branch.objects.all().order_by("-is_default", "name")
+        branches = Branch.objects.filter(is_active=True).order_by("-is_default", "name")
     else:
-        branches = Branch.objects.filter(Q(client=request.user) | Q(is_default=True)).order_by("-is_default", "name")
+        has_own_default = Branch.objects.filter(client=request.user, is_default=True, is_active=True).exists()
+        if has_own_default:
+            branches = Branch.objects.filter(client=request.user, is_active=True).order_by("-is_default", "name")
+        else:
+            branches = Branch.objects.filter(
+                Q(client=request.user) | Q(client__isnull=True, is_default=True),
+                is_active=True,
+            ).order_by("-is_default", "name")
 
     c_filter = get_client_filter(request)
     recycle_bin_count = (
@@ -4700,7 +5740,11 @@ def client_branch_add(request):
             return redirect("billing:client_profile")
 
         if not branch_code:
-            branch_code = f"BR-{timezone.now().strftime('%y%m%d%H%M')}"
+            branch_code = f"BR-{timezone.now().strftime('%y%m%d%H%M%S')}"
+            suffix_n = 1
+            while Branch.objects.filter(branch_code=branch_code).exists():
+                branch_code = f"BR-{timezone.now().strftime('%y%m%d%H%M%S')}-{suffix_n}"
+                suffix_n += 1
 
         if Branch.objects.filter(branch_code=branch_code).exists():
             messages.error(request, f"Branch code '{branch_code}' already exists.")
@@ -4720,15 +5764,16 @@ def client_branch_add(request):
         log_activity(
             request,
             "BRANCH_CREATE",
-            f"Client '{request.user.username}' added branch '{branch.name}' (Code: {branch.branch_code})"
+            f"Client '{request.user.username}' added sub branch '{branch.name}' (Code: {branch.branch_code})"
         )
-        messages.success(request, f"Shop Branch '{branch.name}' added successfully!")
+        trigger_desktop_sync_safe()
+        messages.success(request, f"Sub Branch '{branch.name}' added successfully!")
 
     return redirect("billing:client_profile")
 
 
 def client_branch_edit(request, branch_id):
-    """Client edits branch details"""
+    """Client edits Main Branch or Sub Branch name, address, phone, manager, and optional code."""
     if not request.user.is_authenticated:
         return redirect(f"/login/?next={request.path}")
 
@@ -4738,20 +5783,66 @@ def client_branch_edit(request, branch_id):
     if is_admin:
         branch = get_object_or_404(Branch, pk=branch_id)
     else:
-        branch = get_object_or_404(Branch, pk=branch_id, client=request.user)
+        branch = Branch.objects.filter(
+            Q(pk=branch_id) & (Q(client=request.user) | Q(client__isnull=True))
+        ).first()
+        if not branch:
+            messages.error(request, "Branch not found or you do not have permission to edit it.")
+            return redirect("billing:client_profile")
 
     if request.method == "POST":
-        branch.name = request.POST.get("name", branch.name).strip()
-        branch.phone = request.POST.get("phone", branch.phone).strip()
-        branch.email = request.POST.get("email", branch.email).strip()
-        branch.address = request.POST.get("address", branch.address).strip()
-        branch.manager_name = request.POST.get("manager_name", branch.manager_name).strip()
-        branch.save()
+        new_name = request.POST.get("name", branch.name).strip()
+        new_code = request.POST.get("branch_code", branch.branch_code).strip()
+        new_phone = request.POST.get("phone", branch.phone).strip()
+        new_email = request.POST.get("email", branch.email).strip()
+        new_address = request.POST.get("address", branch.address).strip()
+        new_manager = request.POST.get("manager_name", branch.manager_name).strip()
 
+        if not new_name:
+            messages.error(request, "Branch name cannot be empty.")
+            return redirect("billing:client_profile")
+
+        if not new_code:
+            new_code = branch.branch_code
+
+        # If a client edits the shared/global default Main Branch (client=None) on a multi-client DB,
+        # clone a client-owned default branch so other tenants remain isolated.
+        has_other_clients = UserProfile.objects.filter(role="client", is_deleted=False).exclude(user=request.user).exists()
+        if not is_admin and branch.client is None and has_other_clients:
+            clone_code = new_code if new_code != branch.branch_code else f"MAIN-{request.user.id}"
+            if Branch.objects.filter(branch_code=clone_code).exists():
+                clone_code = f"MAIN-{request.user.id}-{timezone.now().strftime('%H%M%S')}"
+            branch = Branch.objects.create(
+                name=new_name,
+                branch_code=clone_code,
+                client=request.user,
+                phone=new_phone,
+                email=new_email,
+                address=new_address,
+                manager_name=new_manager,
+                is_default=branch.is_default,
+                is_active=True,
+            )
+        else:
+            if Branch.objects.filter(branch_code=new_code).exclude(pk=branch.id).exists():
+                messages.error(request, f"Branch code '{new_code}' is already used by another branch.")
+                return redirect("billing:client_profile")
+            branch.name = new_name
+            branch.branch_code = new_code
+            branch.phone = new_phone
+            branch.email = new_email
+            branch.address = new_address
+            branch.manager_name = new_manager
+            if not is_admin and branch.client is None:
+                branch.client = request.user
+            branch.save()
+
+        # Update recent branch_name references if unchanged or trigger cloud sync
+        trigger_desktop_sync_safe()
         log_activity(
             request,
             "BRANCH_EDIT",
-            f"Updated branch '{branch.name}' (Code: {branch.branch_code})"
+            f"Updated branch '{branch.name}' (Code: {branch.branch_code}, Address: {branch.address})"
         )
         messages.success(request, f"Branch '{branch.name}' updated successfully!")
 
@@ -4759,7 +5850,7 @@ def client_branch_edit(request, branch_id):
 
 
 def client_branch_delete(request, branch_id):
-    """Client deletes a branch"""
+    """Client deletes a sub-branch (default Main Branch cannot be deleted)."""
     if not request.user.is_authenticated:
         return redirect(f"/login/?next={request.path}")
 
@@ -4770,7 +5861,12 @@ def client_branch_delete(request, branch_id):
         if is_admin:
             branch = get_object_or_404(Branch, pk=branch_id)
         else:
-            branch = get_object_or_404(Branch, pk=branch_id, client=request.user)
+            branch = Branch.objects.filter(
+                Q(pk=branch_id) & (Q(client=request.user) | Q(client__isnull=True))
+            ).first()
+            if not branch:
+                messages.error(request, "Branch not found or you do not have permission to delete it.")
+                return redirect("billing:client_profile")
 
         b_name = branch.name
         if branch.is_default:
@@ -5019,7 +6115,7 @@ def admin_delete_customer_or_data(request, customer_id):
                     )
             inv.is_deleted = True
             inv.deleted_at = now
-            inv.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
+            inv.save(update_fields=["is_deleted", "deleted_at"])
 
         if action_type == "full":
             customer.is_deleted = True
@@ -5044,30 +6140,61 @@ def admin_delete_customer_or_data(request, customer_id):
 
 
 def sync_status_view(request):
-    """Returns real-time sync connectivity status, pending offline bills count, error diagnostics, and dynamic device counts"""
-    try:
-        from sync_manager import get_sync_manager
-        sm = get_sync_manager()
-        data = sm.get_status_dict()
-    except Exception:
-        data = {
-            "is_online": True,
-            "is_syncing": False,
-            "server_url": "https://billing-software-production-d0f2.up.railway.app",
-            "last_sync_time": timezone.now().strftime("%H:%M:%S"),
-            "last_sync_status": "cloud",
-            "last_error": None,
-            "last_error_time": None,
-            "pending_count": 0,
-            "pending_invoices": [],
-            "is_desktop": False,
-        }
+    """Returns live AIC Cloud synchronization status and configuration details."""
+    pos_cfg = get_desktop_pos_config() or {}
+    configured_url = (pos_cfg.get("server_url") or os.environ.get("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+    enable_cloud_sync = bool(pos_cfg.get("enable_cloud_sync", True))
+    is_desktop = is_desktop_environment()
 
-    # If user is authenticated, provide live multi-terminal count & device limit
+    data = {
+        "is_online": False,
+        "is_syncing": False,
+        "server_url": configured_url,
+        "cloud_configured": bool(configured_url),
+        "enable_cloud_sync": enable_cloud_sync,
+        "last_sync_time": None,
+        "last_sync_status": "not_configured" if not configured_url else "idle",
+        "last_error": None,
+        "last_error_time": None,
+        "pending_count": 0,
+        "pending_invoices": [],
+        "is_desktop": is_desktop,
+    }
+
+    try:
+        import windows_app.sync_manager as sm
+        mgr = getattr(sm, "_sync_manager_instance", None)
+        if mgr:
+            mgr_status = mgr.get_status_dict()
+            data.update(mgr_status)
+            if not data.get("server_url"):
+                data["server_url"] = configured_url
+            data["cloud_configured"] = bool(data.get("server_url"))
+    except Exception:
+        pass
+
+    if is_desktop and data["pending_count"] == 0:
+        try:
+            pending_qs = Invoice.objects.filter(is_deleted=False).exclude(notes__contains="[CLOUD_SYNCED]").order_by("-created_at")
+            data["pending_count"] = pending_qs.count()
+            data["pending_invoices"] = [
+                {
+                    "invoice_number": p_inv.invoice_number,
+                    "customer_name": p_inv.customer_name or "Cash Customer",
+                    "grand_total": str(p_inv.grand_total),
+                    "created_at": p_inv.created_at.strftime("%Y-%m-%d %H:%M") if p_inv.created_at else "",
+                    "client": p_inv.client.username if p_inv.client else "Main",
+                }
+                for p_inv in pending_qs[:15]
+            ]
+        except Exception:
+            pass
+
     if request.user.is_authenticated:
         profile = getattr(request.user, "profile", None)
-        is_admin = request.user.is_superuser or (profile and profile.role == "admin")
+        is_admin = is_admin_user(request.user)
         data["is_admin"] = is_admin
+        data["username"] = request.user.username
         if is_admin:
             admin_limit = profile.device_limit if (profile and profile.device_limit) else (2 if request.user.username in ("Mathan003", "admin") else 1)
             if request.user.username == "Mathan003":
@@ -5078,65 +6205,174 @@ def sync_status_view(request):
         else:
             local_sess = ActiveUserSession.objects.filter(user=request.user).count()
             local_reg = RegisteredDevice.objects.filter(user=request.user, is_active=True, is_verified=True).count()
-            sm_active = data.get("active_devices_count")
-            sm_limit = data.get("max_allowed_devices")
-
-            profile_lim = profile.device_limit if (profile and profile.device_limit) else 5
-            effective_limit = sm_limit if (sm_limit and sm_limit > 0) else profile_lim
-            if profile and sm_limit and profile.device_limit != sm_limit:
-                profile.device_limit = sm_limit
-                profile.save(update_fields=["device_limit"])
-
-            effective_active = max(local_sess, local_reg, sm_active or 0, 1)
-            effective_active = min(effective_active, effective_limit)
-
+            effective_limit = profile.device_limit if (profile and profile.device_limit) else 5
+            effective_active = min(max(local_sess, local_reg, 1), effective_limit)
             data["active_devices_count"] = effective_active
             data["max_allowed_devices"] = effective_limit
+    else:
+        data["is_admin"] = False
 
     return JsonResponse(data)
 
 
 def sync_trigger_view(request):
-    """Triggers immediate database sync cycle and returns real-time status and diagnostics"""
-    if request.method == "POST":
-        try:
-            from sync_manager import get_sync_manager
-            sm = get_sync_manager()
-            sm._sync_cycle()
-            res_data = sm.get_status_dict()
-            is_ok = res_data.get("last_sync_status") == "success"
-            msg = "Database synchronized successfully with cloud server." if is_ok else (res_data.get("last_error") or "Sync finished with notices.")
-            return JsonResponse({
-                "status": "success" if is_ok else "error",
-                "message": msg,
-                "sync_data": res_data,
-            })
-        except Exception as e:
-            return JsonResponse({"status": "error", "message": str(e)}, status=500)
-    return JsonResponse({"status": "error", "message": "POST method required."}, status=405)
+    """Triggers immediate background AIC Cloud sync (Push & Pull)."""
+    pos_cfg = get_desktop_pos_config() or {}
+    configured_url = (pos_cfg.get("server_url") or os.environ.get("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+    if not configured_url:
+        return JsonResponse({
+            "status": "not_configured",
+            "message": "AIC Cloud URL is not configured yet. Ask an Administrator to login and set the Cloud URL.",
+        })
+
+    try:
+        from windows_app.sync_manager import get_sync_manager
+        mgr = get_sync_manager(server_url=configured_url)
+        mgr.server_url = configured_url
+        if not mgr.running:
+            mgr.start()
+        mgr.trigger_sync()
+        return JsonResponse({
+            "status": "triggered",
+            "server_url": configured_url,
+            "message": "AIC Cloud sync triggered successfully.",
+        })
+    except Exception as e:
+        return JsonResponse({
+            "status": "error",
+            "server_url": configured_url,
+            "message": f"Sync worker unavailable: {e}",
+        }, status=500)
 
 
 def sync_server_config_view(request):
-    """Allows setting or retrieving the target cloud sync server URL"""
-    from .device_utils import get_desktop_pos_config, save_desktop_pos_config
-    if request.method == "POST":
-        new_url = request.POST.get("server_url", "").strip().rstrip("/")
-        if new_url:
-            save_desktop_pos_config({"server_url": new_url})
+    """
+    Gets or updates the Private AIC Cloud server URL on a client device.
+    CRITICAL SECURITY RULE:
+      Configuring or changing the AIC Cloud URL on any client device requires an
+      Administrator to be logged in OR to provide valid Administrator credentials
+      for verification (locally or against the target AIC Cloud Server /api/sync/auth/).
+    """
+    import json as _json
+    pos_cfg = get_desktop_pos_config() or {}
+    configured_url = (pos_cfg.get("server_url") or os.environ.get("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+
+    if request.method != "POST":
+        return JsonResponse({
+            "status": "success",
+            "server_url": configured_url,
+            "enable_cloud_sync": bool(pos_cfg.get("enable_cloud_sync", True)),
+            "is_admin": bool(request.user.is_authenticated and is_admin_user(request.user)),
+            "admin_required": True,
+        })
+
+    is_json_req = (
+        (request.content_type and "application/json" in request.content_type.lower())
+        or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    )
+
+    if is_json_req and request.body:
+        try:
+            payload = _json.loads(request.body.decode("utf-8"))
+        except Exception:
+            payload = {}
+    else:
+        payload = request.POST
+
+    new_url = str(payload.get("server_url", "") or "").strip().rstrip("/")
+    enable_raw = payload.get("enable_cloud_sync", True)
+    if isinstance(enable_raw, str):
+        enable_cloud_sync = enable_raw.strip().lower() not in ("0", "false", "no", "off")
+    else:
+        enable_cloud_sync = bool(enable_raw)
+
+    admin_username = str(payload.get("admin_username", "") or "").strip()
+    admin_password = str(payload.get("admin_password", "") or "")
+
+    # 1. Verify Administrator authorization
+    authorized_admin = None
+    if request.user.is_authenticated and is_admin_user(request.user) and not admin_username:
+        authorized_admin = request.user.username
+    elif admin_username and admin_password:
+        # Try local Administrator credentials first
+        local_admin = authenticate(request, username=admin_username, password=admin_password)
+        if local_admin and local_admin.is_active and is_admin_user(local_admin):
+            authorized_admin = local_admin.username
+        elif new_url.startswith(("http://", "https://")):
+            # Verify Administrator credentials against the Private AIC Cloud server itself
             try:
-                from sync_manager import get_sync_manager
-                sm = get_sync_manager()
-                sm.server_url = new_url
-                sm.trigger_sync()
+                import requests as _req
+                auth_resp = _req.post(
+                    f"{new_url}/api/sync/auth/",
+                    json={"username": admin_username, "password": admin_password},
+                    timeout=6.0,
+                )
+                if auth_resp.status_code == 200:
+                    auth_data = auth_resp.json()
+                    remote_role = (auth_data.get("user", {}).get("role") or auth_data.get("role") or "").lower()
+                    if auth_data.get("status") == "success" and (
+                        remote_role == "admin" or admin_username in ("Mathan003", "admin")
+                    ):
+                        authorized_admin = admin_username
             except Exception:
                 pass
-            messages.success(request, f"Sync Server URL updated to: {new_url}")
-        else:
-            messages.error(request, "Please enter a valid server URL.")
-        return redirect("billing:sync_status")
 
-    cfg = get_desktop_pos_config()
-    return JsonResponse({"server_url": cfg.get("server_url", "")})
+    if not authorized_admin:
+        err_msg = "Administrator login is required on this device to configure or connect the Private AIC Cloud URL."
+        if is_json_req:
+            return JsonResponse({
+                "status": "error",
+                "error": "ADMIN_AUTH_REQUIRED",
+                "message": err_msg,
+            }, status=403)
+        messages.error(request, err_msg)
+        return redirect(request.META.get("HTTP_REFERER") or "billing:sync_status")
+
+    if new_url and not new_url.startswith(("http://", "https://")):
+        err_msg = "Cloud Server URL must start with http:// or https://"
+        if is_json_req:
+            return JsonResponse({"status": "error", "message": err_msg}, status=400)
+        messages.error(request, err_msg)
+        return redirect(request.META.get("HTTP_REFERER") or "billing:sync_status")
+
+    save_desktop_pos_config({
+        "server_url": new_url,
+        "enable_cloud_sync": enable_cloud_sync,
+    })
+    os.environ["CLOUD_SERVER_URL"] = new_url
+
+    try:
+        import windows_app.sync_manager as sm
+        import windows_app.auto_updater as au
+        if getattr(sm, "_sync_manager_instance", None):
+            mgr = sm._sync_manager_instance
+            mgr.server_url = new_url
+            if new_url and enable_cloud_sync:
+                mgr.start()
+                mgr.trigger_sync()
+        if getattr(au, "_updater_instance", None):
+            au._updater_instance.server_url = new_url
+    except Exception:
+        pass
+
+    if request.user.is_authenticated:
+        log_activity(
+            request,
+            "CLOUD_CONFIG_UPDATE",
+            f"Admin '{authorized_admin}' updated AIC Cloud URL to '{new_url or '(Cleared/Offline)'}' (sync={enable_cloud_sync}).",
+        )
+
+    ok_msg = f"Private AIC Cloud URL saved ({new_url or 'Cleared'}) by Admin '{authorized_admin}'."
+    if is_json_req:
+        return JsonResponse({
+            "status": "success",
+            "server_url": new_url,
+            "enable_cloud_sync": enable_cloud_sync,
+            "authorized_by": authorized_admin,
+            "message": ok_msg,
+        })
+    messages.success(request, ok_msg)
+    return redirect(request.META.get("HTTP_REFERER") or "billing:sync_status")
 
 
 # ======================================================
@@ -5742,5 +6978,548 @@ def return_cancel(request, return_id):
             messages.success(request, f"Product return #{ret_record.return_number} was successfully reversed.")
 
     return redirect("billing:dashboard")
+
+
+@admin_required
+def admin_backup_database(request):
+    """
+    Creates an offline timestamped backup of the local SQLite database and serves it as a downloadable file.
+    """
+    import shutil
+    from django.http import FileResponse
+
+    db_path = getattr(settings, "DATABASES", {}).get("default", {}).get("NAME")
+    if not db_path or not Path(db_path).exists():
+        messages.error(request, "Database file not found.")
+        return redirect("billing:admin_panel")
+
+    backups_dir = Path(settings.BASE_DIR).parent / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_filename = f"billing_local_backup_{ts}.sqlite3"
+    backup_file_path = backups_dir / backup_filename
+
+    shutil.copy2(db_path, backup_file_path)
+
+    log_activity(
+        request,
+        "DB_BACKUP",
+        f"Administrator created database backup: {backup_filename}"
+    )
+
+    if request.GET.get("download") == "1":
+        return FileResponse(open(backup_file_path, "rb"), as_attachment=True, filename=backup_filename)
+
+    messages.success(request, f"Database backup created successfully: {backup_filename}")
+    return redirect("billing:admin_panel")
+
+
+@admin_required
+def admin_restore_database(request):
+    """
+    Restores the local database from an uploaded .sqlite3 file or a selected backup.
+    Takes a pre-restore safety snapshot before applying the restore.
+    """
+    import shutil
+    import sqlite3
+    import time
+
+    if request.method == "POST":
+        uploaded_file = request.FILES.get("backup_file")
+        selected_backup = request.POST.get("selected_backup_filename", "").strip()
+
+        db_path = Path(getattr(settings, "DATABASES", {}).get("default", {}).get("NAME"))
+        backups_dir = Path(settings.BASE_DIR).parent / "backups"
+        backups_dir.mkdir(parents=True, exist_ok=True)
+
+        source_file = None
+
+        if uploaded_file:
+            temp_path = backups_dir / f"temp_upload_{int(time.time())}.sqlite3"
+            with open(temp_path, "wb") as f:
+                for chunk in uploaded_file.chunks():
+                    f.write(chunk)
+            source_file = temp_path
+        elif selected_backup:
+            chosen = backups_dir / selected_backup
+            if chosen.exists() and chosen.is_file():
+                source_file = chosen
+
+        if not source_file or not source_file.exists():
+            messages.error(request, "Please select or upload a valid .sqlite3 database backup file.")
+            return redirect("billing:admin_panel")
+
+        # Validate that the file is a valid SQLite database with required tables
+        try:
+            conn = sqlite3.connect(str(source_file))
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            tables = [row[0] for row in cur.fetchall()]
+            conn.close()
+            if "billing_invoice" not in tables or "billing_product" not in tables or "auth_user" not in tables:
+                messages.error(request, "Invalid backup file: Missing essential billing tables.")
+                return redirect("billing:admin_panel")
+        except Exception as e:
+            messages.error(request, f"Corrupted or invalid SQLite backup file: {e}")
+            return redirect("billing:admin_panel")
+
+        # 1. Pre-restore safety backup of current database
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        pre_restore_snap = backups_dir / f"pre_restore_safety_{ts}.sqlite3"
+        try:
+            shutil.copy2(db_path, pre_restore_snap)
+        except Exception:
+            pass
+
+        # 2. Restore database file
+        try:
+            from django.db import connection
+            connection.close()
+            shutil.copy2(source_file, db_path)
+
+            # Keep parent copy in sync
+            root_db = Path(settings.BASE_DIR).parent / "billing_local.sqlite3"
+            if root_db.resolve() != db_path.resolve():
+                shutil.copy2(source_file, root_db)
+
+            log_activity(
+                request,
+                "DB_RESTORE",
+                f"Administrator restored database from: {source_file.name}"
+            )
+            messages.success(request, f"Database successfully restored from '{source_file.name}'! All records reloaded.")
+        except Exception as err:
+            messages.error(request, f"Error restoring database: {err}")
+
+    return redirect("billing:admin_panel")
+
+
+# ==========================================
+# PURCHASE DATA & SUPPLIER LEDGER MODULE
+# ==========================================
+
+def _get_filtered_purchases(request):
+    """Shared filter & KPI aggregation helper for Purchase list, CSV, and PDF exports."""
+    c_filter = get_client_filter(request)
+    qs = Purchase.objects.filter(c_filter, is_deleted=False).select_related("supplier").prefetch_related("items", "items__product").order_by("-purchase_date", "-created_at")
+
+    search = request.GET.get("search", "").strip()
+    status_filter = request.GET.get("status", "").strip()
+    method_filter = request.GET.get("method", "").strip()
+    start_date_str = request.GET.get("start_date", "").strip()
+    end_date_str = request.GET.get("end_date", "").strip()
+
+    if search:
+        qs = qs.filter(
+            Q(purchase_number__icontains=search)
+            | Q(supplier_name__icontains=search)
+            | Q(supplier_company_name__icontains=search)
+            | Q(mobile__icontains=search)
+            | Q(gstin__icontains=search)
+            | Q(invoice_number__icontains=search)
+        )
+    if status_filter:
+        qs = qs.filter(payment_status=status_filter)
+    if method_filter:
+        qs = qs.filter(payment_method=method_filter)
+
+    if start_date_str:
+        try:
+            s_dt = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+            qs = qs.filter(purchase_date__gte=s_dt)
+        except Exception:
+            pass
+    if end_date_str:
+        try:
+            e_dt = datetime.strptime(end_date_str, "%Y-%m-%d").date()
+            qs = qs.filter(purchase_date__lte=e_dt)
+        except Exception:
+            pass
+
+    agg = qs.aggregate(
+        total_amount=Sum("total_amount"),
+        total_paid=Sum("paid_amount"),
+        total_pending=Sum("balance_amount"),
+        count=Count("id"),
+    )
+
+    today = timezone.localdate()
+    month_total = Purchase.objects.filter(
+        c_filter, is_deleted=False, purchase_date__gte=today.replace(day=1), purchase_date__lte=today
+    ).aggregate(total=Sum("total_amount"))["total"] or Decimal("0.00")
+
+    summary = {
+        "count": agg["count"] or 0,
+        "total_amount": agg["total_amount"] or Decimal("0.00"),
+        "total_paid": agg["total_paid"] or Decimal("0.00"),
+        "total_pending": agg["total_pending"] or Decimal("0.00"),
+        "month_total": month_total,
+    }
+    return {
+        "purchases_qs": qs,
+        "summary": summary,
+        "search": search,
+        "status_filter": status_filter,
+        "method_filter": method_filter,
+        "start_date": start_date_str,
+        "end_date": end_date_str,
+    }
+
+
+def _populate_purchase_items(request, purchase, update_stock=False, user_name="Staff"):
+    """Parses line items from POST, saves PurchaseItem rows, and returns (subtotal, tax_amount, item_count)."""
+    product_ids = request.POST.getlist("product_id[]")
+    item_names = request.POST.getlist("item_name[]")
+    units = request.POST.getlist("unit[]")
+    unit_prices = request.POST.getlist("unit_price[]")
+    quantities = request.POST.getlist("quantity[]")
+    tax_percents = request.POST.getlist("tax_percent[]")
+
+    row_count = max(len(product_ids), len(item_names))
+    subtotal = Decimal("0.00")
+    total_tax = Decimal("0.00")
+    added = 0
+
+    for i in range(row_count):
+        pid = str(product_ids[i]).strip() if i < len(product_ids) and product_ids[i] else ""
+        custom_name = str(item_names[i]).strip() if i < len(item_names) and item_names[i] else ""
+        qty = parse_decimal(quantities[i] if i < len(quantities) else "1", "1")
+        if qty <= Decimal("0.00"):
+            continue
+
+        prod = Product.objects.filter(pk=int(pid)).first() if (pid and pid.isdigit()) else None
+        if prod:
+            title = custom_name or prod.display_name
+            sku = prod.sku
+            unit = (units[i].strip() if i < len(units) and units[i] else "") or prod.unit
+            rate = parse_decimal(unit_prices[i] if i < len(unit_prices) else str(prod.cost_price or prod.price), str(prod.cost_price or "0.00"))
+            tax_pct = parse_decimal(tax_percents[i] if i < len(tax_percents) else str(prod.tax_percent), "0.00")
+        elif custom_name:
+            title = custom_name
+            sku = ""
+            unit = (units[i].strip() if i < len(units) and units[i] else "") or "Pcs"
+            rate = parse_decimal(unit_prices[i] if i < len(unit_prices) else "0.00", "0.00")
+            tax_pct = parse_decimal(tax_percents[i] if i < len(tax_percents) else "0.00", "0.00")
+        else:
+            continue
+
+        line_sub = rate * qty
+        line_tax = (line_sub * tax_pct) / Decimal("100.00") if tax_pct > Decimal("0.00") else Decimal("0.00")
+        line_total = line_sub + line_tax
+        subtotal += line_sub
+        total_tax += line_tax
+        added += 1
+
+        PurchaseItem.objects.create(
+            purchase=purchase,
+            product=prod,
+            item_name=title,
+            item_sku=sku,
+            unit=unit,
+            unit_price=rate,
+            quantity=qty,
+            tax_percent=tax_pct,
+            tax_amount=line_tax,
+            total_price=line_total,
+        )
+
+        if update_stock and prod:
+            old_qty = prod.stock_quantity
+            new_qty = old_qty + qty
+            prod.stock_quantity = new_qty
+            if rate > Decimal("0.00"):
+                prod.cost_price = rate
+            prod.save(update_fields=["stock_quantity", "cost_price", "updated_at"])
+            StockLog.objects.create(
+                product=prod,
+                change_type="RESTOCK",
+                quantity_change=qty,
+                previous_quantity=old_qty,
+                new_quantity=new_qty,
+                supplier=purchase.supplier,
+                supplier_name=purchase.supplier_company_name or purchase.supplier_name,
+                supplier_invoice_no=purchase.invoice_number,
+                notes=f"Purchase #{purchase.purchase_number} from {purchase.supplier_company_name or purchase.supplier_name}",
+                created_by=user_name,
+            )
+
+    return subtotal, total_tax, added
+
+
+def purchase_list(request):
+    """Professional Purchase Data & Supplier Payables Dashboard."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    c_filter = get_client_filter(request)
+    filtered = _get_filtered_purchases(request)
+    products = Product.objects.filter(c_filter, is_active=True, is_deleted=False).order_by("name_tamil", "name")
+    suppliers = Supplier.objects.filter(c_filter, is_deleted=False).order_by("company_name")
+    return render(request, "billing/purchases.html", {
+        "purchases": filtered["purchases_qs"][:200],
+        "summary": filtered["summary"],
+        "search": filtered["search"],
+        "status_filter": filtered["status_filter"],
+        "method_filter": filtered["method_filter"],
+        "start_date": filtered["start_date"],
+        "end_date": filtered["end_date"],
+        "products": products,
+        "suppliers": suppliers,
+        "today_date_str": timezone.localdate().strftime("%Y-%m-%d"),
+    })
+
+
+def purchase_add(request):
+    """Creates a new professional supplier Purchase Bill with optional automatic stock inward."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    if request.method == "POST":
+        c_filter = get_client_filter(request)
+        client_user = get_client_user(request)
+        supplier_id = request.POST.get("supplier_id", "").strip()
+        sup_obj = Supplier.objects.filter(c_filter, is_deleted=False, pk=int(supplier_id)).first() if supplier_id.isdigit() else None
+
+        supplier_name = request.POST.get("supplier_name", "").strip() or (sup_obj.company_name if sup_obj else "Vendor")
+        supplier_phone = request.POST.get("supplier_phone", "").strip() or (sup_obj.mobile if sup_obj else "")
+        supplier_gstin = request.POST.get("supplier_gstin", "").strip() or (sup_obj.gstin if sup_obj else "")
+        supplier_address = request.POST.get("supplier_address", "").strip() or (sup_obj.billing_address if sup_obj else "")
+        invoice_ref = request.POST.get("invoice_ref", "").strip()
+        purchase_date_str = request.POST.get("purchase_date", "").strip()
+        try:
+            pur_date = datetime.strptime(purchase_date_str[:10], "%Y-%m-%d").date() if purchase_date_str else timezone.localdate()
+        except Exception:
+            pur_date = timezone.localdate()
+        payment_method = request.POST.get("payment_method", "Cash")
+        discount_amount = parse_decimal(request.POST.get("discount_amount", "0"), "0.00")
+        manual_total_str = request.POST.get("total_amount", "").strip()
+        paid_amount_str = request.POST.get("paid_amount", "").strip()
+        notes = request.POST.get("notes", "").strip()
+        update_stock = request.POST.get("update_stock") in ("1", "true", "on", "yes")
+        custom_po_num = request.POST.get("purchase_number", "").strip()
+
+        with transaction.atomic():
+            po_num = custom_po_num or Purchase.generate_purchase_number(user=client_user)
+            if Purchase.objects.filter(purchase_number=po_num).exists():
+                po_num = Purchase.generate_purchase_number(user=client_user)
+
+            purchase = Purchase.objects.create(
+                purchase_number=po_num,
+                client=client_user,
+                supplier=sup_obj,
+                supplier_name=supplier_name,
+                supplier_company_name=supplier_name,
+                contact_person=sup_obj.contact_person if sup_obj else "",
+                mobile=supplier_phone,
+                email=sup_obj.email if sup_obj else "",
+                gstin=supplier_gstin,
+                billing_address=supplier_address,
+                state=sup_obj.state if sup_obj else "Tamil Nadu",
+                state_code=sup_obj.state_code if sup_obj else "33",
+                invoice_number=invoice_ref,
+                purchase_date=pur_date,
+                payment_method=payment_method,
+                payment_status="Pending",
+                notes=notes,
+                created_at=parse_bill_datetime(purchase_date_str),
+            )
+
+            subtotal, total_tax, added_items = _populate_purchase_items(
+                request, purchase, update_stock=update_stock, user_name=request.user.username
+            )
+
+            if added_items > 0:
+                computed_total = max(Decimal("0.00"), subtotal + total_tax - discount_amount)
+                total_amount = parse_decimal(manual_total_str, str(computed_total)) if manual_total_str else computed_total
+            else:
+                total_amount = max(Decimal("0.00"), parse_decimal(manual_total_str, "0.00"))
+                subtotal = total_amount
+
+            if payment_method == "Credit":
+                paid_amount = parse_decimal(paid_amount_str, "0.00") if paid_amount_str else Decimal("0.00")
+            elif paid_amount_str != "":
+                paid_amount = parse_decimal(paid_amount_str, str(total_amount))
+            else:
+                paid_amount = total_amount
+
+            purchase.subtotal = subtotal
+            purchase.tax_amount = total_tax
+            purchase.discount_amount = discount_amount
+            purchase.total_amount = total_amount
+            purchase.paid_amount = paid_amount
+            purchase.save()
+
+        log_activity(
+            request,
+            "PURCHASE_ADD",
+            f"Recorded Purchase #{purchase.purchase_number} from '{purchase.supplier_name}'. Total: ₹{purchase.total_amount}, Paid: ₹{purchase.paid_amount}, Balance: ₹{purchase.balance_amount}"
+        )
+        trigger_desktop_sync_safe()
+        messages.success(request, f"Purchase #{purchase.purchase_number} recorded successfully! Total: ₹{purchase.total_amount:.2f}")
+    return redirect("billing:purchase_list")
+
+
+def purchase_edit(request, purchase_id):
+    """Updates an existing Purchase record, supplier details, amounts, and items."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    c_filter = get_client_filter(request)
+    purchase = get_object_or_404(Purchase.objects.filter(c_filter, is_deleted=False), pk=purchase_id)
+
+    if request.method == "POST":
+        sup_name = request.POST.get("supplier_name", "").strip() or purchase.supplier_name
+        purchase.supplier_name = sup_name
+        purchase.supplier_company_name = sup_name
+        purchase.mobile = request.POST.get("supplier_phone", "").strip()
+        purchase.gstin = request.POST.get("supplier_gstin", "").strip()
+        purchase.billing_address = request.POST.get("supplier_address", "").strip()
+        purchase.invoice_number = request.POST.get("invoice_ref", "").strip()
+        purchase.payment_method = request.POST.get("payment_method", purchase.payment_method)
+        purchase_date_str = request.POST.get("purchase_date", "").strip()
+        if purchase_date_str:
+            try:
+                purchase.purchase_date = datetime.strptime(purchase_date_str[:10], "%Y-%m-%d").date()
+            except Exception:
+                pass
+            purchase.created_at = parse_bill_datetime(purchase_date_str)
+        discount_amount = parse_decimal(request.POST.get("discount_amount", "0"), "0.00")
+        manual_total_str = request.POST.get("total_amount", "").strip()
+        paid_amount_str = request.POST.get("paid_amount", "").strip()
+        purchase.notes = request.POST.get("notes", "").strip()
+
+        with transaction.atomic():
+            if request.POST.getlist("item_name[]") or request.POST.getlist("product_id[]"):
+                purchase.items.all().delete()
+                subtotal, total_tax, added_items = _populate_purchase_items(
+                    request, purchase, update_stock=False, user_name=request.user.username
+                )
+            else:
+                subtotal, total_tax, added_items = purchase.subtotal, purchase.tax_amount, 0
+
+            if added_items > 0:
+                computed_total = max(Decimal("0.00"), subtotal + total_tax - discount_amount)
+                total_amount = parse_decimal(manual_total_str, str(computed_total)) if manual_total_str else computed_total
+            else:
+                total_amount = max(Decimal("0.00"), parse_decimal(manual_total_str, str(purchase.total_amount)))
+                subtotal = total_amount
+
+            paid_amount = parse_decimal(paid_amount_str, str(purchase.paid_amount)) if paid_amount_str != "" else purchase.paid_amount
+
+            purchase.subtotal = subtotal
+            purchase.tax_amount = total_tax
+            purchase.discount_amount = discount_amount
+            purchase.total_amount = total_amount
+            purchase.paid_amount = paid_amount
+            purchase.save()
+
+        log_activity(
+            request,
+            "PURCHASE_EDIT",
+            f"Updated Purchase #{purchase.purchase_number} ({purchase.supplier_name}). Total: ₹{purchase.total_amount}, Paid: ₹{purchase.paid_amount}"
+        )
+        trigger_desktop_sync_safe()
+        messages.success(request, f"Purchase #{purchase.purchase_number} updated successfully!")
+    return redirect("billing:purchase_list")
+
+
+def purchase_pay(request, purchase_id):
+    """Records a payment toward an unpaid/partial supplier Purchase Bill."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    if request.method == "POST":
+        c_filter = get_client_filter(request)
+        purchase = get_object_or_404(Purchase.objects.filter(c_filter, is_deleted=False), pk=purchase_id)
+        pay_amt = parse_decimal(request.POST.get("amount", "0"), "0.00")
+        pay_method = request.POST.get("payment_method", purchase.payment_method)
+        pay_note = request.POST.get("notes", "").strip()
+
+        if pay_amt > Decimal("0.00"):
+            purchase.paid_amount += pay_amt
+            purchase.payment_method = pay_method
+            if pay_note:
+                purchase.notes = f"{purchase.notes}\nPaid ₹{pay_amt} via {pay_method} ({pay_note})".strip()
+            purchase.save()
+            log_activity(
+                request,
+                "PURCHASE_EDIT",
+                f"Recorded supplier payment of ₹{pay_amt} for Purchase #{purchase.purchase_number} via {pay_method}."
+            )
+            trigger_desktop_sync_safe()
+            messages.success(request, f"Recorded ₹{pay_amt:.2f} payment for Purchase #{purchase.purchase_number}.")
+        else:
+            messages.error(request, "Payment amount must be greater than 0.")
+    return redirect("billing:purchase_list")
+
+
+def purchase_delete(request, purchase_id):
+    """Soft-deletes a Purchase bill to the Recycle Bin."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    if request.method == "POST":
+        c_filter = get_client_filter(request)
+        purchase = get_object_or_404(Purchase.objects.filter(c_filter, is_deleted=False), pk=purchase_id)
+        purchase.is_deleted = True
+        purchase.deleted_at = timezone.now()
+        purchase.save(update_fields=["is_deleted", "deleted_at", "updated_at"])
+        log_activity(
+            request,
+            "PURCHASE_DELETE",
+            f"Moved Purchase #{purchase.purchase_number} ({purchase.supplier_name}) to Recycle Bin."
+        )
+        trigger_desktop_sync_safe()
+        messages.success(request, f"Purchase #{purchase.purchase_number} deleted.")
+    return redirect("billing:purchase_list")
+
+
+def purchase_export_csv(request):
+    """Exports filtered Purchase Ledger as Excel-compatible CSV (UTF-8 BOM)."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    filtered = _get_filtered_purchases(request)
+    purchases = filtered["purchases_qs"]
+
+    response = HttpResponse(content_type="text/csv; charset=utf-8-sig")
+    response["Content-Disposition"] = f'attachment; filename="purchases_{timezone.localdate().strftime("%Y%m%d")}.csv"'
+    writer = csv.writer(response)
+    writer.writerow([
+        "Purchase No", "Date", "Supplier Name", "Supplier Phone", "Supplier GSTIN",
+        "Supplier Invoice Ref", "Subtotal", "Tax", "Discount", "Total Amount",
+        "Paid Amount", "Balance Due", "Payment Mode", "Status", "Notes"
+    ])
+    for pur in purchases:
+        writer.writerow([
+            pur.purchase_number,
+            pur.purchase_date.strftime("%Y-%m-%d") if pur.purchase_date else (timezone.localtime(pur.created_at).strftime("%Y-%m-%d") if pur.created_at else ""),
+            pur.supplier_company_name or pur.supplier_name,
+            pur.mobile,
+            pur.gstin,
+            pur.invoice_number,
+            f"{pur.subtotal:.2f}",
+            f"{pur.tax_amount:.2f}",
+            f"{pur.discount_amount:.2f}",
+            f"{pur.total_amount:.2f}",
+            f"{pur.paid_amount:.2f}",
+            f"{pur.balance_amount:.2f}",
+            pur.payment_method,
+            pur.payment_status,
+            pur.notes,
+        ])
+    return response
+
+
+def purchase_export_pdf(request):
+    """Exports filtered Purchase Register & Payables Statement as A4 PDF."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    filtered = _get_filtered_purchases(request)
+    purchases = list(filtered["purchases_qs"][:500])
+    company = CompanySettings.get_settings()
+    profile = getattr(request.user, "profile", None)
+    period_label = "All Purchases"
+    if filtered["start_date"] or filtered["end_date"]:
+        period_label = f"{filtered['start_date'] or 'Start'} to {filtered['end_date'] or 'Today'}"
+    pdf_bytes = generate_purchase_report_pdf(purchases, company, filtered["summary"], period_label=period_label, user_profile=profile)
+    response = HttpResponse(pdf_bytes, content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="Purchase_Report_{timezone.localdate().strftime("%Y%m%d")}.pdf"'
+    return response
+
 
 

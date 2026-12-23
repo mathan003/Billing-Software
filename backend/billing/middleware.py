@@ -109,6 +109,7 @@ class SessionSecurityMiddleware:
                 or "/pdf/" in path
                 or "/export-txt/" in path
                 or "/export-csv/" in path
+                or "/export-pdf/" in path
                 or "/apply/" in path
             )
             if not is_download_or_asset:

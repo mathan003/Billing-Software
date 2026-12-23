@@ -38,7 +38,14 @@ class AutoUpdater:
     _instance = None
 
     def __init__(self, server_url=None, check_interval=60):
-        self.server_url = (server_url or os.getenv("CLOUD_SERVER_URL", "https://billing-software-production-d0f2.up.railway.app")).rstrip("/")
+        cfg_url = ""
+        try:
+            from billing.device_utils import get_desktop_pos_config
+            cfg_url = (get_desktop_pos_config() or {}).get("server_url", "")
+        except Exception:
+            pass
+        resolved = server_url or cfg_url or os.getenv("CLOUD_SERVER_URL", "")
+        self.server_url = str(resolved or "").strip().rstrip("/")
         self.check_interval = check_interval
         self.running = False
         self.thread = None
@@ -96,6 +103,15 @@ class AutoUpdater:
     def check_for_updates(self):
         """Queries cloud server update API and downloads if new version is available"""
         if self.is_downloading:
+            return
+
+        if not self.server_url:
+            try:
+                from billing.device_utils import get_desktop_pos_config
+                self.server_url = str((get_desktop_pos_config() or {}).get("server_url") or os.getenv("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+            except Exception:
+                pass
+        if not self.server_url:
             return
 
         try:

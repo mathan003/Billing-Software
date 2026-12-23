@@ -1,8 +1,8 @@
 from django.contrib import admin
 from .models import (
-    Product, Customer, Invoice, InvoiceItem, Purchase, PaymentRecord,
+    Product, Customer, Invoice, InvoiceItem, Purchase, PurchaseItem, PaymentRecord,
     ActiveUserSession, SyncLog, UserProfile, ActivityLog, CompanySettings,
-    Branch, StockLog, SoftwareUpdate, ProductReturn
+    Branch, StockLog, SoftwareUpdate, ProductReturn, Supplier
 )
 
 
@@ -31,10 +31,18 @@ class CustomerAdmin(admin.ModelAdmin):
     search_fields = ("name", "phone", "email")
 
 
+class PurchaseItemInline(admin.TabularInline):
+    model = PurchaseItem
+    extra = 0
+    readonly_fields = ("total_price",)
+
+
 @admin.register(Purchase)
 class PurchaseAdmin(admin.ModelAdmin):
-    list_display = ("purchase_number", "supplier_name", "total_amount", "payment_status", "created_at")
-    search_fields = ("purchase_number", "supplier_name")
+    list_display = ("purchase_number", "supplier_name", "invoice_number", "total_amount", "paid_amount", "balance_amount", "payment_status", "created_at")
+    list_filter = ("payment_status", "payment_method", "created_at")
+    search_fields = ("purchase_number", "supplier_name", "supplier_company_name", "mobile", "invoice_number")
+    inlines = [PurchaseItemInline]
 
 
 @admin.register(Invoice)

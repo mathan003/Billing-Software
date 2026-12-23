@@ -23,10 +23,6 @@
                 <span class="badge bg-info-subtle text-info border border-info-subtle px-3 py-2 rounded-pill fs-6" id="clientProfileDevicesBadge">
                     <i class="fa-solid fa-mobile-screen me-1"></i> {{ active_devices_count }}/{{ max_allowed_devices }} Devices Active
                 </span>
-                <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 py-1 shadow-sm fw-semibold d-flex align-items-center gap-1" data-bs-toggle="modal" data-bs-target="#clientSoftwareUpdateModal" title="Check for updates, apply or postpone">
-                    <i class="fa-solid fa-arrows-rotate text-primary"></i>
-                    <span>Software Update (புதுப்பிப்பு)</span>
-                </button>
             </div>
         </div>
     </div>
@@ -289,51 +285,6 @@
             </div>
         </div>
 
-        <!-- Software Update & System Version Card -->
-        <div class="card border-0 shadow-sm rounded-4 mb-4 overflow-hidden">
-            <div class="card-header bg-white border-0 pt-4 px-4 pb-0 d-flex justify-content-between align-items-center">
-                <h6 class="fw-bold mb-0 text-dark">
-                    <i class="fa-solid fa-cloud-arrow-down text-primary me-2"></i> Software Update & System Status
-                </h6>
-                <span class="badge bg-primary-subtle text-primary border border-primary-subtle px-2 py-1 rounded-pill small">
-                    v{{ current_app_version }}
-                </span>
-            </div>
-            <div class="card-body p-4">
-                {% if available_software_update %}
-                    <div class="alert alert-primary border border-primary-subtle rounded-3 p-3 mb-0 bg-primary-subtle">
-                        <div class="d-flex align-items-center justify-content-between mb-1">
-                            <span class="badge bg-primary fw-bold">{{ available_software_update.version }}</span>
-                            <span class="badge bg-warning text-dark fw-bold"><i class="fa-solid fa-bell me-1"></i> Update Ready</span>
-                        </div>
-                        <h6 class="fw-bold text-dark mt-2 mb-1">{{ available_software_update.title }}</h6>
-                        <p class="text-secondary small mb-3">
-                            {{ available_software_update.release_notes|default:"A new software update is available for your system with important features and optimizations." }}
-                        </p>
-                        <div class="d-flex align-items-center gap-2">
-                            <button type="button" class="btn btn-sm btn-primary fw-bold px-3 py-1 shadow-sm d-inline-flex align-items-center gap-1 rounded-pill" onclick="applySoftwareUpdateAjax()">
-                                <i class="fa-solid fa-arrows-rotate"></i> Update (புதுப்பிக்கவும்)
-                            </button>
-                            <button type="button" class="btn btn-sm btn-outline-danger fw-semibold px-3 py-1 d-inline-flex align-items-center gap-1 rounded-pill" onclick="rejectSoftwareUpdateAjax()">
-                                <i class="fa-solid fa-xmark"></i> Reject (வேண்டாம்)
-                            </button>
-                        </div>
-                    </div>
-                {% else %}
-                    <div class="p-3 bg-light rounded-3 border text-center mb-3">
-                        <div class="text-success mb-1">
-                            <i class="fa-solid fa-circle-check fa-2x"></i>
-                        </div>
-                        <h6 class="fw-bold text-dark mb-1">System is Up to Date</h6>
-                        <div class="text-muted small">Current Version: <strong>v{{ current_app_version }}</strong></div>
-                    </div>
-                    <button type="button" class="btn btn-sm btn-outline-primary w-100 rounded-pill py-2 fw-semibold" data-bs-toggle="modal" data-bs-target="#clientSoftwareUpdateModal">
-                        <i class="fa-solid fa-rotate me-1"></i> Check for Updates & Release Notes
-                    </button>
-                {% endif %}
-            </div>
-        </div>
-
         <!-- Logo Preview Card -->
         <div class="card border-0 shadow-sm rounded-4 mb-4">
             <div class="card-header bg-white border-0 pt-4 px-4 pb-0">
@@ -373,15 +324,17 @@
                     {% for branch in branches %}
                         <div class="list-group-item bg-light rounded-3 border p-3 d-flex justify-content-between align-items-start">
                             <div>
-                                <div class="d-flex align-items-center gap-2">
+                                <div class="d-flex align-items-center gap-2 flex-wrap">
                                     <strong class="text-dark">{{ branch.name }}</strong>
                                     {% if branch.is_default %}
-                                        <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill" style="font-size: 0.65rem;">Default</span>
+                                        <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill" style="font-size: 0.65rem;">Main Branch (Default)</span>
+                                    {% else %}
+                                        <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill" style="font-size: 0.65rem;">Sub Branch</span>
                                     {% endif %}
                                 </div>
                                 <div class="text-secondary small font-monospace mt-1">Code: {{ branch.branch_code }}</div>
                                 {% if branch.phone %}<div class="text-muted small"><i class="fa-solid fa-phone me-1"></i>{{ branch.phone }}</div>{% endif %}
-                                {% if branch.address %}<div class="text-muted small text-truncate" style="max-width: 250px;"><i class="fa-solid fa-location-dot me-1"></i>{{ branch.address }}</div>{% endif %}
+                                {% if branch.address %}<div class="text-muted small"><i class="fa-solid fa-location-dot me-1"></i>{{ branch.address }}</div>{% endif %}
                             </div>
                             <div class="dropdown">
                                 <button class="btn btn-sm btn-light border rounded-circle" type="button" data-bs-toggle="dropdown">
@@ -389,13 +342,13 @@
                                 </button>
                                 <ul class="dropdown-menu dropdown-menu-end shadow border-0 rounded-3 small">
                                     <li>
-                                        <a class="dropdown-item py-2" href="#" data-bs-toggle="modal" data-bs-target="#editBranchModal{{ branch.id }}">
+                                        <button type="button" class="dropdown-item py-2" data-bs-toggle="modal" data-bs-target="#editBranchModal{{ branch.id }}">
                                             <i class="fa-solid fa-pen-to-square text-primary me-2"></i> Edit Branch
-                                        </a>
+                                        </button>
                                     </li>
                                     {% if not branch.is_default %}
                                     <li>
-                                        <form method="POST" action="{% url 'billing:client_branch_delete' branch.id %}" onsubmit="return confirm('Are you sure you want to delete branch {{ branch.name }}?');">
+                                        <form method="POST" action="{% url 'billing:client_branch_delete' branch.id %}" onsubmit="return confirm('Are you sure you want to delete branch {{ branch.name|escapejs }}?');">
                                             {% csrf_token %}
                                             <button type="submit" class="dropdown-item text-danger py-2">
                                                 <i class="fa-solid fa-trash me-2"></i> Delete Branch
@@ -406,46 +359,9 @@
                                 </ul>
                             </div>
                         </div>
-
-                        <!-- Edit Branch Modal -->
-                        <div class="modal fade" id="editBranchModal{{ branch.id }}" tabindex="-1" aria-hidden="true">
-                            <div class="modal-dialog modal-dialog-centered">
-                                <div class="modal-content rounded-4 border-0 shadow">
-                                    <div class="modal-header bg-light rounded-top-4">
-                                        <h6 class="modal-title fw-bold">Edit Branch: {{ branch.name }}</h6>
-                                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                                    </div>
-                                    <form method="POST" action="{% url 'billing:client_branch_edit' branch.id %}">
-                                        {% csrf_token %}
-                                        <div class="modal-body p-4">
-                                            <div class="mb-3">
-                                                <label class="form-label small fw-semibold text-secondary">Branch Name *</label>
-                                                <input type="text" name="name" class="form-control rounded-3" value="{{ branch.name }}" required>
-                                            </div>
-                                            <div class="mb-3">
-                                                <label class="form-label small fw-semibold text-secondary">Phone Number</label>
-                                                <input type="tel" name="phone" class="form-control rounded-3" value="{{ branch.phone }}">
-                                            </div>
-                                            <div class="mb-3">
-                                                <label class="form-label small fw-semibold text-secondary">Manager Name</label>
-                                                <input type="text" name="manager_name" class="form-control rounded-3" value="{{ branch.manager_name }}">
-                                            </div>
-                                            <div class="mb-3">
-                                                <label class="form-label small fw-semibold text-secondary">Address</label>
-                                                <textarea name="address" rows="2" class="form-control rounded-3">{{ branch.address }}</textarea>
-                                            </div>
-                                        </div>
-                                        <div class="modal-footer bg-light rounded-bottom-4">
-                                            <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
-                                            <button type="submit" class="btn btn-primary-custom btn-sm">Save Changes</button>
-                                        </div>
-                                    </form>
-                                </div>
-                            </div>
-                        </div>
                     {% empty %}
                         <div class="text-center py-4 text-muted small">
-                            No custom branches added yet. Click "+ Add Branch" to add shop branches.
+                            No branches added yet. Click "+ Add Branch" to add shop branches.
                         </div>
                     {% endfor %}
                 </div>
@@ -454,13 +370,67 @@
     </div>
 </div>
 
+<!-- Edit Branch Modals (Rendered at top level for reliable Bootstrap modal interaction) -->
+{% for branch in branches %}
+<div class="modal fade" id="editBranchModal{{ branch.id }}" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content rounded-4 border-0 shadow">
+            <div class="modal-header bg-light rounded-top-4">
+                <h6 class="modal-title fw-bold">
+                    <i class="fa-solid fa-pen-to-square text-primary me-2"></i>
+                    Edit {% if branch.is_default %}Main Branch{% else %}Sub Branch{% endif %}: {{ branch.name }}
+                </h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form method="POST" action="{% url 'billing:client_branch_edit' branch.id %}">
+                {% csrf_token %}
+                <div class="modal-body p-4">
+                    <div class="mb-3">
+                        <label class="form-label small fw-semibold text-secondary">Branch Name *</label>
+                        <input type="text" name="name" class="form-control rounded-3" value="{{ branch.name }}" required>
+                    </div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Branch Code</label>
+                            <input type="text" name="branch_code" class="form-control rounded-3 font-monospace" value="{{ branch.branch_code }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Phone Number</label>
+                            <input type="tel" name="phone" class="form-control rounded-3" value="{{ branch.phone }}">
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Email Address</label>
+                            <input type="email" name="email" class="form-control rounded-3" value="{{ branch.email }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Manager Name</label>
+                            <input type="text" name="manager_name" class="form-control rounded-3" value="{{ branch.manager_name }}">
+                        </div>
+                    </div>
+                    <div class="mb-1">
+                        <label class="form-label small fw-semibold text-secondary">Branch Address</label>
+                        <textarea name="address" rows="2" class="form-control rounded-3" placeholder="Enter full branch address...">{{ branch.address }}</textarea>
+                    </div>
+                </div>
+                <div class="modal-footer bg-light rounded-bottom-4">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary-custom btn-sm">Save Changes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endfor %}
+
 <!-- Add Branch Modal -->
 <div class="modal fade" id="addBranchModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content rounded-4 border-0 shadow">
             <div class="modal-header bg-light rounded-top-4">
                 <h6 class="modal-title fw-bold">
-                    <i class="fa-solid fa-plus-circle text-primary me-2"></i> Add New Shop Branch
+                    <i class="fa-solid fa-plus-circle text-primary me-2"></i> Add New Shop Sub Branch
                 </h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
@@ -471,21 +441,29 @@
                         <label class="form-label small fw-semibold text-secondary">Branch Name *</label>
                         <input type="text" name="name" class="form-control rounded-3" required>
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-semibold text-secondary">Branch Code</label>
-                        <input type="text" name="branch_code" class="form-control rounded-3 font-monospace">
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Branch Code (Optional)</label>
+                            <input type="text" name="branch_code" class="form-control rounded-3 font-monospace" placeholder="Auto-generated if blank">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Phone Number</label>
+                            <input type="tel" name="phone" class="form-control rounded-3">
+                        </div>
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-semibold text-secondary">Phone Number</label>
-                        <input type="tel" name="phone" class="form-control rounded-3">
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Email Address</label>
+                            <input type="email" name="email" class="form-control rounded-3">
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label small fw-semibold text-secondary">Manager / Contact Person</label>
+                            <input type="text" name="manager_name" class="form-control rounded-3">
+                        </div>
                     </div>
-                    <div class="mb-3">
-                        <label class="form-label small fw-semibold text-secondary">Manager / Contact Person</label>
-                        <input type="text" name="manager_name" class="form-control rounded-3">
-                    </div>
-                    <div class="mb-3">
+                    <div class="mb-1">
                         <label class="form-label small fw-semibold text-secondary">Branch Address</label>
-                        <textarea name="address" rows="2" class="form-control rounded-3"></textarea>
+                        <textarea name="address" rows="2" class="form-control rounded-3" placeholder="Enter sub-branch address..."></textarea>
                     </div>
                 </div>
                 <div class="modal-footer bg-light rounded-bottom-4">
@@ -495,59 +473,8 @@
             </form>
         </div>
     </div>
-<!-- Client Software Update Modal -->
-<div class="modal fade" id="clientSoftwareUpdateModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
-        <div class="modal-content rounded-4 border-0 shadow">
-            <div class="modal-header bg-dark text-white rounded-top-4">
-                <h6 class="modal-title fw-bold">
-                    <i class="fa-solid fa-cloud-arrow-down text-warning me-2"></i> Software Update Details
-                </h6>
-                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-            </div>
-            <div class="modal-body p-4">
-                <div class="d-flex align-items-center justify-content-between p-3 bg-light rounded-3 border mb-3">
-                    <div>
-                        <div class="text-muted small">Current Installed Version</div>
-                        <strong class="text-dark fs-5 font-monospace">v{{ current_app_version }}</strong>
-                    </div>
-                    <div class="text-end">
-                        <div class="text-muted small">Latest Server Version</div>
-                        <strong class="text-primary fs-5 font-monospace">{{ latest_update_version|default:current_app_version }}</strong>
-                    </div>
-                </div>
-
-                {% if available_software_update %}
-                    <h6 class="fw-bold text-dark mb-1">{{ available_software_update.title }}</h6>
-                    <div class="p-3 bg-light rounded-3 border small text-secondary mb-3" style="max-height: 180px; overflow-y: auto; white-space: pre-line;">
-                        {{ available_software_update.release_notes|default:"Bug fixes, security updates, and performance optimizations." }}
-                    </div>
-                {% else %}
-                    <div class="alert alert-success border-0 rounded-3 text-center small mb-3">
-                        <i class="fa-solid fa-circle-check me-1"></i> You are running the latest software version. No pending updates found.
-                    </div>
-                    <div class="small text-muted mb-2">Release Notes:</div>
-                    <div class="p-3 bg-light rounded-3 border small text-secondary mb-3" style="max-height: 140px; overflow-y: auto; white-space: pre-line;">
-                        {{ latest_release_notes|default:"System is up to date." }}
-                    </div>
-                {% endif %}
-            </div>
-            <div class="modal-footer bg-light rounded-bottom-4">
-                {% if available_software_update %}
-                    <button type="button" class="btn btn-sm btn-danger px-3 rounded-pill fw-semibold" id="btnModalRejectUpdate" onclick="rejectSoftwareUpdateAjax()">
-                        <i class="fa-solid fa-xmark me-1"></i> Reject (வேண்டாம்)
-                    </button>
-                    <button type="button" class="btn btn-sm btn-primary-custom px-4 rounded-pill fw-bold" id="btnModalApplyUpdate" onclick="applySoftwareUpdateAjax()">
-                        <i class="fa-solid fa-arrows-rotate me-1"></i> Update (புதுப்பிக்கவும்)
-                    </button>
-                {% else %}
-                    <button type="button" class="btn btn-sm btn-secondary px-3 rounded-pill" data-bs-dismiss="modal">Close</button>
-                {% endif %}
-            </div>
-        </div>
-    </div>
 </div>
-
+<!-- Client Software Update Modal -->
 <script>
 function toggleCustomPaperInputs() {
     const sizeSelect = document.getElementById('printPaperSizeSelect');

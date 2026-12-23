@@ -58,11 +58,12 @@ fi
 "${APP_DIR}/venv/bin/pip" install --upgrade pip
 "${APP_DIR}/venv/bin/pip" install -r "${APP_DIR}/backend/requirements.txt" gunicorn
 
-# 6. Configure backend/.env for Private AIC Cloud (overwrite git default .env if not already configured for /var/lib/aic-billing)
+# 6. Persist production .env in DATA_DIR (safe across git pull/reset) and mirror to backend/.env
+PERSIST_ENV="${DATA_DIR}/.env"
 ENV_FILE="${APP_DIR}/backend/.env"
-if [ ! -f "${ENV_FILE}" ] || ! grep -q "LOCAL_DB_PATH=${DATA_DIR}/aic_cloud.sqlite3" "${ENV_FILE}"; then
+if [ ! -f "${PERSIST_ENV}" ]; then
     GEN_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
-    cat > "${ENV_FILE}" <<EOF
+    cat > "${PERSIST_ENV}" <<EOF
 SECRET_KEY=${GEN_SECRET}
 DEBUG=False
 ALLOWED_HOSTS=*
@@ -71,12 +72,14 @@ CSRF_TRUSTED_ORIGINS=${CLOUD_URL},http://${DOMAIN},https://*.aiccloud.online
 USE_SQLITE=True
 LOCAL_DB_PATH=${DATA_DIR}/aic_cloud.sqlite3
 EOF
-    chmod 600 "${ENV_FILE}"
+    chmod 600 "${PERSIST_ENV}"
 fi
+cp "${PERSIST_ENV}" "${ENV_FILE}"
+chmod 600 "${ENV_FILE}"
 
 # Export VPS environment explicitly for manage.py
 set -a
-. "${ENV_FILE}"
+. "${PERSIST_ENV}"
 set +a
 
 # 7. Run Django migrations + staticfiles collection
@@ -99,7 +102,7 @@ After=network.target
 Type=simple
 User=root
 WorkingDirectory=${APP_DIR}/backend
-EnvironmentFile=${ENV_FILE}
+EnvironmentFile=${PERSIST_ENV}
 ExecStart=${APP_DIR}/venv/bin/gunicorn billing_backend.wsgi:application --bind 127.0.0.1:8000 --workers 2 --threads 4 --timeout 120
 Restart=always
 RestartSec=3

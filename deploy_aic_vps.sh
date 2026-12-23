@@ -24,14 +24,13 @@ echo "  App Dir    : ${APP_DIR}"
 echo "  Data Dir   : ${DATA_DIR}"
 echo "==================================================================="
 
-# 1. Ensure 1 GB swap exists on low-memory (1 GB RAM) VPS to avoid pip/build OOM
-if ! swapon --show | grep -q '/swapfile'; then
-    echo "[*] Creating 1 GB swapfile..."
-    fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024
-    chmod 600 /swapfile
-    mkswap /swapfile
-    swapon /swapfile
-    grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+# 1. Add swap on full VMs if none exists (non-fatal on LXC/Proxmox containers)
+if [ "$(swapon --show | wc -l)" -le 1 ] && [ ! -f /swapfile ]; then
+    echo "[*] Attempting to add 1 GB swapfile (skipped automatically on LXC containers)..."
+    (fallocate -l 1G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1024) && \
+    chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && \
+    (grep -q '/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab) || \
+    { rm -f /swapfile; echo "[*] Container/LXC swap managed by host; continuing."; }
 fi
 
 # 2. Install system packages

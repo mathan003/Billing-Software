@@ -19,7 +19,7 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 os.environ.setdefault("USE_SQLITE", "True")
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "pos_backend.settings")
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "billing_backend.settings")
 
 import django
 

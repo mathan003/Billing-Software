@@ -214,11 +214,11 @@ class AICEnhancementsTestCase(TestCase):
         self.product.refresh_from_db()
         self.assertEqual(self.product.stock_quantity, Decimal("60.00"))
 
-        csv_resp = self.web.get("/purchases/export/csv/")
+        csv_resp = self.web.get("/purchases/export-csv/")
         self.assertEqual(csv_resp.status_code, 200)
         self.assertIn("SUP-INV-99", csv_resp.content.decode("utf-8"))
 
-        pdf_resp = self.web.get("/purchases/export/pdf/")
+        pdf_resp = self.web.get("/purchases/export-pdf/")
         self.assertEqual(pdf_resp.status_code, 200)
         self.assertEqual(pdf_resp.content[:4], b"%PDF")
 

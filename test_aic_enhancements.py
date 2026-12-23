@@ -30,7 +30,7 @@ from django.test import Client, TestCase
 from django.utils import timezone
 
 from billing.device_utils import get_desktop_pos_config, save_desktop_pos_config
-from billing.models import Branch, Customer, Invoice, InvoiceItem, Product, Purchase, PurchaseItem, Supplier, UserProfile
+from billing.models import ActiveUserSession, Branch, Customer, Invoice, InvoiceItem, Product, Purchase, PurchaseItem, Supplier, UserProfile
 from billing.views import _create_invoice_with_unique_number
 from offline_updater.updater import perform_software_only_update, validate_exe_only
 
@@ -74,8 +74,17 @@ class AICEnhancementsTestCase(TestCase):
         )
         self.web = Client()
 
-    def test_custom_bill_date_preserves_continuous_invoice_numbering(self):
+    def _login_as_client(self):
         self.web.force_login(self.client_user)
+        sess = self.web.session
+        sess.save()
+        ActiveUserSession.objects.get_or_create(
+            session_key=sess.session_key,
+            defaults={"user": self.client_user, "device_info": "TestClient", "ip_address": "127.0.0.1"},
+        )
+
+    def test_custom_bill_date_preserves_continuous_invoice_numbering(self):
+        self._login_as_client()
 
         # Create bill 1 for today
         r1 = self.web.post(
@@ -119,7 +128,7 @@ class AICEnhancementsTestCase(TestCase):
         self.assertEqual(nxt["next_sequence"], int(inv2.invoice_number[-3:]) + 1)
 
     def test_delete_invoice_converts_to_empty_bill_and_can_be_filled(self):
-        self.web.force_login(self.client_user)
+        self._login_as_client()
         inv = Invoice.objects.create(
             client=self.client_user,
             invoice_number="20262027001",
@@ -179,7 +188,7 @@ class AICEnhancementsTestCase(TestCase):
         self.assertEqual(inv.grand_total, Decimal("100.00"))
 
     def test_purchase_crud_restock_and_exports(self):
-        self.web.force_login(self.client_user)
+        self._login_as_client()
         add_resp = self.web.post(
             "/purchases/add/",
             data={
@@ -216,7 +225,7 @@ class AICEnhancementsTestCase(TestCase):
         self.assertEqual(pdf_resp.content[:4], b"%PDF")
 
     def test_admin_required_for_cloud_url_config(self):
-        self.web.force_login(self.client_user)
+        self._login_as_client()
         denied = self.web.post(
             "/api/sync/server/",
             data=json.dumps({"server_url": "https://aic.private.local", "enable_cloud_sync": True}),
@@ -268,7 +277,7 @@ class AICEnhancementsTestCase(TestCase):
             self.assertTrue((tmp / "exe_backups").exists())
 
     def test_client_edit_main_and_sub_branch_name_and_address(self):
-        self.web.force_login(self.client_user)
+        self._login_as_client()
         main_branch = Branch.get_default_branch()  # Shared Main Shop Branch (client=None)
 
         # Edit Main Branch name and address as a Client user (previously raised 404)
@@ -283,9 +292,9 @@ class AICEnhancementsTestCase(TestCase):
             },
         )
         self.assertEqual(res_main.status_code, 302)
-        main_branch.refresh_from_db()
-        self.assertEqual(main_branch.name, "Sri Lakshmi Main Mart")
-        self.assertEqual(main_branch.address, "12 Gandhi Road, Chennai")
+        updated_main = Branch.get_default_branch(user=self.client_user)
+        self.assertEqual(updated_main.name, "Sri Lakshmi Main Mart")
+        self.assertEqual(updated_main.address, "12 Gandhi Road, Chennai")
 
         # Add a Sub Branch and edit its name and address
         res_add = self.web.post(
@@ -315,7 +324,7 @@ class AICEnhancementsTestCase(TestCase):
         self.assertEqual(sub.address, "88 East Main Street, Chennai")
 
     def test_billing_page_continuous_number_and_collision_safety(self):
-        self.web.force_login(self.client_user)
+        self._login_as_client()
         fy = Invoice.get_financial_year_prefix(None)
         Invoice.objects.create(
             client=self.client_user,

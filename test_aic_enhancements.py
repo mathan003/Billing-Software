@@ -37,7 +37,14 @@ from offline_updater.updater import perform_software_only_update, validate_exe_o
 
 class AICEnhancementsTestCase(TestCase):
     def setUp(self):
-        self.admin_user = User.objects.create_superuser("Mathan003", "admin@test.com", "AdminPass123!")
+        self.admin_user, _ = User.objects.get_or_create(
+            username="Mathan003",
+            defaults={"email": "admin@test.com", "is_superuser": True, "is_staff": True},
+        )
+        self.admin_user.is_superuser = True
+        self.admin_user.is_staff = True
+        self.admin_user.set_password("AdminPass123!")
+        self.admin_user.save()
         UserProfile.objects.update_or_create(user=self.admin_user, defaults={"role": "admin", "access_mode": "online_offline"})
 
         self.client_user = User.objects.create_user("shopclient1", "client@test.com", "ClientPass123!")

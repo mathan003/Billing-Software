@@ -58,9 +58,9 @@ fi
 "${APP_DIR}/venv/bin/pip" install --upgrade pip
 "${APP_DIR}/venv/bin/pip" install -r "${APP_DIR}/backend/requirements.txt" gunicorn
 
-# 6. Configure backend/.env if not present (preserves existing .env on redeploy)
+# 6. Configure backend/.env for Private AIC Cloud (overwrite git default .env if not already configured for /var/lib/aic-billing)
 ENV_FILE="${APP_DIR}/backend/.env"
-if [ ! -f "${ENV_FILE}" ]; then
+if [ ! -f "${ENV_FILE}" ] || ! grep -q "LOCAL_DB_PATH=${DATA_DIR}/aic_cloud.sqlite3" "${ENV_FILE}"; then
     GEN_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
     cat > "${ENV_FILE}" <<EOF
 SECRET_KEY=${GEN_SECRET}
@@ -73,6 +73,11 @@ LOCAL_DB_PATH=${DATA_DIR}/aic_cloud.sqlite3
 EOF
     chmod 600 "${ENV_FILE}"
 fi
+
+# Export VPS environment explicitly for manage.py
+set -a
+. "${ENV_FILE}"
+set +a
 
 # 7. Run Django migrations + staticfiles collection
 cd "${APP_DIR}/backend"

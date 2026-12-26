@@ -163,6 +163,7 @@ urlpatterns = [
     path("api/sync/pull/", api_views.SyncPullView.as_view(), name="api-sync-pull"),
     path("api/invoices/next-number/", api_views.NextInvoiceNumberView.as_view(), name="api-invoice-next-number"),
     path("api/sync/status/", views.sync_status_view, name="api-sync-status"),
+    path("sync-status/", views.sync_status_page, name="sync_status"),
     path("api/sync/trigger/", views.sync_trigger_view, name="api-sync-trigger"),
     path("api/sync/server/", views.sync_server_config_view, name="api-sync-server"),
     path("api/devices/revoke/", api_views.DeviceRevokeApiView.as_view(), name="api-device-revoke"),

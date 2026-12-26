@@ -396,6 +396,30 @@ class AICEnhancementsTestCase(TestCase):
         self.assertEqual(api_r.status_code, 200)
         self.assertEqual(api_r.json().get("status"), "success")
 
+        # Verify all primary client pages render HTTP 200 after login (no 500/NoReverseMatch)
+        c1_follow = Client()
+        login_res = c1_follow.post(
+            "/login/",
+            {"username": "Goutham", "password": "Goutham12345", "device_id": "WEB-GOUTHAM-PAGES"},
+            follow=True,
+        )
+        self.assertEqual(login_res.status_code, 200)
+        for route in [
+            "/",
+            "/billing/",
+            "/invoices/",
+            "/purchases/",
+            "/suppliers/",
+            "/customers/",
+            "/products/",
+            "/profile/",
+            "/sync-status/",
+            "/reports/",
+            "/stock/",
+        ]:
+            resp = c1_follow.get(route)
+            self.assertEqual(resp.status_code, 200, msg=f"Route {route} returned {resp.status_code}")
+
 
 if __name__ == "__main__":
     from django.core.management import execute_from_command_line

@@ -161,6 +161,25 @@
         });
     }
 
+    function triggerImmediateSync(evt) {
+        if (evt) evt.preventDefault();
+        const alertBox = document.getElementById("serverTestAlert");
+        const csrfToken = document.querySelector("#cloudServerConfigForm input[name='csrfmiddlewaretoken']")?.value || "";
+        fetch("{% url 'billing:api-sync-trigger' %}", {
+            method: "POST",
+            headers: { "X-CSRFToken": csrfToken, "X-Requested-With": "XMLHttpRequest" }
+        })
+        .then(r => r.json())
+        .then(d => {
+            if (alertBox) {
+                alertBox.className = d.status === "triggered" ? "alert alert-success mt-3 mb-0 py-2 small" : "alert alert-warning mt-3 mb-0 py-2 small";
+                alertBox.textContent = d.message || "Sync requested.";
+                alertBox.classList.remove("d-none");
+            }
+        })
+        .catch(() => {});
+    }
+
     function testServerUrl() {
         const input = document.getElementById("targetServerUrlInput");
         const alertBox = document.getElementById("serverTestAlert");

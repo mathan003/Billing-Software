@@ -22,7 +22,7 @@ from django.views.decorators.cache import never_cache
 from .models import (
     Product, ProductCategory, Customer, Invoice, InvoiceItem, Purchase, PurchaseItem, Supplier,
     PaymentRecord, ActiveUserSession, RegisteredDevice, UserProfile, ActivityLog,
-    CompanySettings, Branch, StockLog, SoftwareUpdate, purge_old_customer_data, log_activity,
+    CompanySettings, Branch, StockLog, SoftwareUpdate, SyncLog, purge_old_customer_data, log_activity,
     SavedReport, purge_expired_deleted_items, DeletedClient, ProductReturn, amount_to_words_inr
 )
 from .device_utils import (
@@ -6449,6 +6449,20 @@ def sync_server_config_view(request):
         })
     messages.success(request, ok_msg)
     return redirect(request.META.get("HTTP_REFERER") or "billing:sync_status")
+
+
+def sync_status_page(request):
+    """Renders the Private AIC Cloud Synchronization Monitor & Configuration page."""
+    if not request.user.is_authenticated:
+        return redirect("billing:login")
+    c_filter = get_client_filter(request)
+    sync_logs_qs = SyncLog.objects.order_by("-created_at")
+    return render(request, "billing/sync_status.html", {
+        "total_syncs": sync_logs_qs.count(),
+        "windows_invoices": Invoice.objects.filter(c_filter, source="windows_app", is_deleted=False).count(),
+        "last_sync": sync_logs_qs.first(),
+        "sync_logs": sync_logs_qs[:50],
+    })
 
 
 # ======================================================

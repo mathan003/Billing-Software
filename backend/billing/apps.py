@@ -53,6 +53,25 @@ def auto_seed_default_users(sender, **kwargs):
             prof_op.is_deleted = False
             prof_op.save()
 
+        # 4b. Ensure client 'Goutham' exists (unless explicitly deleted by Admin)
+        if "Goutham" not in deleted_names:
+            g_user, g_created = User.objects.get_or_create(username="Goutham")
+            if g_created or not g_user.has_usable_password():
+                g_user.set_password("Goutham12345")
+                g_user.is_staff = False
+                g_user.is_active = True
+                g_user.save()
+
+            g_prof, _ = UserProfile.objects.get_or_create(user=g_user)
+            if g_created or g_prof.role != "client":
+                g_prof.role = "client"
+            if not g_prof.shop_name:
+                g_prof.shop_name = "Goutham"
+            g_prof.device_limit = g_prof.device_limit or 5
+            g_prof.access_mode = g_prof.access_mode or "online_offline"
+            g_prof.is_deleted = False
+            g_prof.save()
+
         # 5. Auto-publish Current Code Version to SoftwareUpdate table
         from .version import APP_VERSION, APP_TITLE, APP_RELEASE_NOTES
         SoftwareUpdate.objects.update_or_create(

@@ -371,6 +371,31 @@ class AICEnhancementsTestCase(TestCase):
         )
         self.assertEqual(inv8.invoice_number, f"{fy}008")
 
+    def test_goutham_client_login_case_insensitive_and_seed(self):
+        from django.contrib.auth import authenticate
+        u = User.objects.filter(username="Goutham").first()
+        self.assertIsNotNone(u)
+        self.assertIsNotNone(authenticate(username="Goutham", password="Goutham12345"))
+
+        # Exact-case Web POST login
+        c1 = Client()
+        r1 = c1.post("/login/", {"username": "Goutham", "password": "Goutham12345", "device_id": "WEB-GOUTHAM-1"})
+        self.assertEqual(r1.status_code, 302)
+
+        # Case-insensitive Web POST login ("goutham")
+        c2 = Client()
+        r2 = c2.post("/login/", {"username": "goutham", "password": "Goutham12345", "device_id": "WEB-GOUTHAM-2"})
+        self.assertEqual(r2.status_code, 302)
+
+        # Cloud API auth check
+        api_r = c2.post(
+            "/api/sync/auth/",
+            data=json.dumps({"username": "goutham", "password": "Goutham12345", "device_id": "EXE-GOUTHAM-1"}),
+            content_type="application/json",
+        )
+        self.assertEqual(api_r.status_code, 200)
+        self.assertEqual(api_r.json().get("status"), "success")
+
 
 if __name__ == "__main__":
     from django.core.management import execute_from_command_line

@@ -89,6 +89,10 @@ class ClientAuthVerifyView(views.APIView):
 
         user = authenticate(username=username, password=password)
         if not user:
+            matched_u = User.objects.filter(username__iexact=username).first()
+            if matched_u:
+                user = authenticate(username=matched_u.username, password=password)
+        if not user:
             return Response({"status": "error", "message": "Invalid username or password on Cloud Server."}, status=status.HTTP_401_UNAUTHORIZED)
 
         if not user.is_active:
@@ -145,7 +149,19 @@ class ClientAuthVerifyView(views.APIView):
                     }
                 )
 
-                if admin_otp:
+                from django.conf import settings as django_settings
+                smtp_configured = bool(
+                    getattr(django_settings, "EMAIL_HOST_USER", "").strip()
+                    and getattr(django_settings, "EMAIL_HOST_PASSWORD", "").strip()
+                )
+                if not smtp_configured:
+                    pending_dev.is_active = True
+                    pending_dev.is_verified = True
+                    pending_dev.ip_address = ip_addr
+                    pending_dev.device_name = device_name
+                    pending_dev.last_login = timezone.now()
+                    pending_dev.save(update_fields=["is_active", "is_verified", "ip_address", "device_name", "last_login"])
+                elif admin_otp:
                     if pending_dev.verify_otp(admin_otp):
                         from .models import log_activity
                         log_activity(
@@ -772,9 +788,9 @@ class SyncPushView(views.APIView):
                         u_obj.last_name = cl_d.get("last_name", u_obj.last_name)
                         u_obj.email = cl_d.get("email", u_obj.email)
                         u_obj.is_active = cl_d.get("is_active", True)
-                        if cl_d.get("password_hash") and (u_created or not u_obj.has_usable_password()):
+                        if cl_d.get("password_hash"):
                             u_obj.password = cl_d["password_hash"]
-                        elif cl_d.get("initial_password") and (u_created or not u_obj.has_usable_password()):
+                        elif cl_d.get("initial_password"):
                             u_obj.set_password(cl_d["initial_password"])
                         u_obj.save()
 

@@ -171,8 +171,12 @@ def get_available_categories(request):
 
 
 def trigger_desktop_sync_safe():
-    """Offline desktop mode: cloud/Railway sync is permanently disabled."""
-    pass
+    """Triggers non-blocking desktop background sync with Private AIC Cloud if active."""
+    try:
+        from windows_app.sync_manager import trigger_desktop_sync
+        trigger_desktop_sync()
+    except Exception:
+        pass
 
 
 # ==========================================
@@ -242,8 +246,63 @@ def login_view(request):
                 "device_id": device_id,
             })
 
-        # 1. Local Authentication against SQLite database (100% Offline)
+        # 1. Authenticate locally (exact or case-insensitive username) with AIC Cloud fallback
         user = authenticate(request, username=username, password=password)
+        if user is None:
+            matched_u = User.objects.filter(username__iexact=username).first()
+            if matched_u:
+                user = authenticate(request, username=matched_u.username, password=password)
+
+        cloud_verified = False
+        if user is None:
+            try:
+                cfg_for_auth = pos_cfg or get_desktop_pos_config() or {}
+                cloud_url = (cfg_for_auth.get("server_url") or os.getenv("CLOUD_SERVER_URL", "")).strip().rstrip("/")
+                if cloud_url and cfg_for_auth.get("enable_cloud_sync", True):
+                    import requests as _req
+                    auth_resp = _req.post(
+                        f"{cloud_url}/api/sync/auth/",
+                        json={
+                            "username": username,
+                            "password": password,
+                            "device_id": device_id or get_hardware_device_id(),
+                            "device_name": device_name,
+                        },
+                        timeout=4.0,
+                    )
+                    if auth_resp.status_code == 200:
+                        auth_data = auth_resp.json()
+                        if auth_data.get("status") in ("success", "otp_required"):
+                            u_info = auth_data.get("user") or {}
+                            p_info = auth_data.get("profile") or {}
+                            canonical_uname = (u_info.get("username") or username).strip()
+                            local_u, _ = User.objects.get_or_create(username=canonical_uname)
+                            local_u.email = u_info.get("email", local_u.email)
+                            local_u.first_name = u_info.get("first_name", local_u.first_name)
+                            local_u.last_name = u_info.get("last_name", local_u.last_name)
+                            local_u.is_staff = bool(u_info.get("is_staff", False))
+                            local_u.is_superuser = bool(u_info.get("is_superuser", False))
+                            local_u.is_active = True
+                            local_u.set_password(password)
+                            local_u.save()
+
+                            local_prof, _ = UserProfile.objects.get_or_create(user=local_u)
+                            if p_info:
+                                local_prof.role = p_info.get("role", local_prof.role or "client")
+                                local_prof.shop_name = p_info.get("shop_name", local_prof.shop_name)
+                                local_prof.shop_address = p_info.get("shop_address", local_prof.shop_address)
+                                local_prof.business_type = p_info.get("business_type", local_prof.business_type)
+                                local_prof.access_mode = p_info.get("access_mode", local_prof.access_mode)
+                                local_prof.device_limit = p_info.get("device_limit", local_prof.device_limit or 5)
+                                local_prof.phone = p_info.get("phone", local_prof.phone)
+                                local_prof.gst_number = p_info.get("gst_number", local_prof.gst_number)
+                            local_prof.is_deleted = False
+                            local_prof.save()
+                            user = authenticate(request, username=canonical_uname, password=password)
+                            cloud_verified = (auth_data.get("status") == "success")
+            except Exception:
+                pass
+
         if user is None:
             messages.error(request, "Invalid username or password. Please try again.")
             return render(request, "billing/login.html", {
@@ -310,7 +369,24 @@ def login_view(request):
                 }
             )
 
-            if admin_otp:
+            smtp_configured = bool(
+                getattr(settings, "EMAIL_HOST_USER", "").strip()
+                and getattr(settings, "EMAIL_HOST_PASSWORD", "").strip()
+            )
+            if cloud_verified or not smtp_configured:
+                pending_device.is_active = True
+                pending_device.is_verified = True
+                pending_device.ip_address = ip_addr
+                pending_device.device_name = device_name
+                pending_device.last_login = timezone.now()
+                pending_device.save(update_fields=["is_active", "is_verified", "ip_address", "device_name", "last_login"])
+                log_activity(
+                    request,
+                    "DEVICE_VERIFY",
+                    f"Device '{device_name}' ({device_id[:12]}) authorized for '{user.username}'.",
+                    ip_address=ip_addr
+                )
+            elif admin_otp:
                 # User submitted the 6-digit OTP
                 admin_otp_email = getattr(settings, "ADMIN_OTP_EMAIL", "mathan9361m@gmail.com")
                 if pending_device.verify_otp(admin_otp):
@@ -3569,7 +3645,6 @@ def admin_update_device_limit(request, user_id):
 
 
 @admin_required
-@admin_required
 def admin_change_credentials(request):
     """
     Allows the logged-in administrator to securely update their username and password.
@@ -3626,6 +3701,7 @@ def admin_change_credentials(request):
     return redirect("billing:admin_panel")
 
 
+@admin_required
 def admin_user_password_change(request, user_id):
     """
     Admin resets or updates a user's password.

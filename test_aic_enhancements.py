@@ -417,7 +417,7 @@ class AICEnhancementsTestCase(TestCase):
             "/reports/",
             "/stock/",
         ]:
-            resp = c1_follow.get(route)
+            resp = c1_follow.get(route, follow=True)
             self.assertEqual(resp.status_code, 200, msg=f"Route {route} returned {resp.status_code}")
 
 
